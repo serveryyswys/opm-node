@@ -86,6 +86,17 @@ $ opm verify
 5. 入口注入 `process` / `Buffer` 全局（Operit 沙盒没有这两个全局）
 6. 压成 zip，写 `.toolpkg`
 
+### TS 与 JS：只看有没有 `tsconfig.json`
+
+| 项目根 | 模式 | 行为 |
+| --- | --- | --- |
+| 有 `tsconfig.json` | TS | 用项目依赖里的 `typescript` 编译；产物目录取 tsconfig 的 `outDir`，没写就用 `.opm_build` |
+| 没有 `tsconfig.json` | JS | 不编译，产物根就是项目根，`.ts` 源码不参与打包 |
+
+编译器按 **项目自己的 `typescript` → opm 自带的那份** 的顺序找：tsconfig 的写法跟着编译器版本变
+（例如 `moduleResolution: node10` 在 TS 7 里被移除），优先用项目锁定的版本才不会把本来能编译的工程弄坏；
+项目没装时用 opm 自带的一份照样能 build。调用 tsc 不经过 shell，也不要求 PATH 里有全局 `tsc`。
+
 ### 哪些文件会进包
 
 规则照 OPM，**只有三类**：

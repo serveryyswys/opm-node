@@ -1,15 +1,15 @@
 /**
  * build 命令：把工程打成可直接烧录的 .toolpkg。
  *
- * 两种模式（自动识别）：
- *   ── TS 模式：项目里有 tsconfig.json（或 src 下存在 .ts）
- *      1. 调 tsc 编译到 .opm_build/
+ * 两种模式，唯一判据 = 项目根有没有 tsconfig.json：
+ *   ── TS 模式：有 tsconfig.json
+ *      1. 用项目依赖里的 typescript 编译到 tsconfig 的 outDir（未声明则 .opm_build/）
  *      2. 从入口出发做可达性分析 + 裸名重写
  *      3. 注入 process/Buffer 全局
  *      4. 契约拦截
  *      5. 打包成 <项目根名>.toolpkg
  *
- *   ── JS 模式：纯 JS 工程（无 tsconfig / 无 .ts）
+ *   ── JS 模式：没有 tsconfig.json
  *      跳过编译，产物根 = 项目根（排除 node_modules、.opm_build、.opm_stage），
  *      其余流程与 TS 模式一致。
  *
@@ -116,34 +116,18 @@ async function exists(path: string): Promise<boolean> {
     }
 }
 
-
-
-/** 递归探测目录下是否存在指定扩展名的文件 */
-async function hasFileWithExt(dir: string, exts: string[], depth: number): Promise<boolean> {
-    if (depth <= 0) return false;
-    let listing: any;
-    try {
-        listing = await listDir(dir);
-    } catch (e) {
-        return false;
+/** 取 tsc 输出里最能说明问题的一行，压进单行报错 */
+function firstErrorLine(text: string): string {
+    const lines = String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(function (l) { return l.length > 0; });
+    let pick = '';
+    for (const l of lines) {
+        if (l.indexOf('error TS') >= 0) { pick = l; break; }
     }
-    const entries = (listing && (listing.files || listing.entries || listing.children)) || [];
-    for (const it of entries) {
-        const name = it.name || it.fileName || '';
-        if (!name) continue;
-        const isDir = it.isDirectory === true || it.type === 'directory' || it.directory === true;
-        if (isDir) {
-            if (name === 'node_modules' || name.startsWith('.')) continue;
-            if (await hasFileWithExt(join(dir, name), exts, depth - 1)) return true;
-        } else {
-            const lower = name.toLowerCase();
-            for (const ext of exts) {
-                if (lower.endsWith(ext)) return true;
-            }
-        }
-    }
-    return false;
+    if (!pick && lines.length > 0) pick = lines[0];
+    return pick.length > 200 ? pick.slice(0, 200) + '…' : pick;
 }
+
+
 
 /** 递归收集指定目录下所有匹配扩展名的文件（相对 rootDir 的归档内路径） */
 async function listByExt(
@@ -268,8 +252,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
 
     // ---------- 3. 识别模式 ----------
     const hasTsconfig = await exists(join(projectDir, 'tsconfig.json'));
-    const hasTsSrc = await hasFileWithExt(join(projectDir, 'src'), ['.ts', '.tsx'], 6);
-    const mode: 'ts' | 'js' = (hasTsconfig || hasTsSrc) ? 'ts' : 'js';
+    const mode: 'ts' | 'js' = hasTsconfig ? 'ts' : 'js';
 
     // ---------- 4. 编译（仅 TS 模式）----------
     const outDirRel = opts.outDirRel || '.opm_build';
@@ -281,9 +264,10 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         effectiveOutDirRel = c.outDir || outDirRel;
         compileStdout = c.stdout;
         if (!c.ok) {
+            const detail = firstErrorLine(c.stdout + '\n' + c.stderr);
             return {
                 ok: false, mode: mode, stage: 'compile',
-                message: 'tsc 编译失败（exit=' + c.exitCode + '）',
+                message: 'tsc 编译失败（exit=' + c.exitCode + '）' + (detail ? '：' + detail : ''),
                 compileStdout: compileStdout
             };
         }

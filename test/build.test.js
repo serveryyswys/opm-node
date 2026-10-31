@@ -7,7 +7,6 @@
 
 var fs = require('fs');
 var path = require('path');
-var os = require('os');
 var lib = require('../dist/index.js');
 
 var passed = 0;
@@ -23,7 +22,10 @@ function equal(actual, expected, label) {
     ok(actual === expected, label, '实际 ' + JSON.stringify(actual) + ' / 期望 ' + JSON.stringify(expected));
 }
 
-var TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'opm-test-'));
+// 固定放在仓库内的 test/.tmp：不依赖系统临时目录（有的环境 TMP 为空或被沙箱限制）
+var TMP = path.join(__dirname, '.tmp');
+fs.rmSync(TMP, { recursive: true, force: true });
+fs.mkdirSync(TMP, { recursive: true });
 
 function makeProject(name, files) {
     var dir = path.join(TMP, name);
@@ -156,6 +158,47 @@ async function run() {
             'static process() 与 this.Buffer 不触发注入', a75.names.filter(function (n) { return n.indexOf('node.operit') >= 0; }).slice(0, 3).join(','));
         ok(a75.map['main.js'].toString().indexOf('__g.process') < 0, '入口无 process 注入');
     }
+
+    // 9. TS 工程：有 tsconfig.json 就自己调 tsc（不依赖全局 tsc / shell）
+    var d9 = makeProject('tsreal', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.ts', main: 'dist/main.js' }),
+        'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ES2020', module: 'commonjs', outDir: 'dist', rootDir: 'src', strict: true }, include: ['src/**/*.ts'] }, null, 2),
+        'src/main.ts': 'export function registerToolPkg(): string { return \'hi\'; }\n'
+    });
+    var r9 = await lib.runBuild({ projectDir: d9 });
+    ok(r9.ok, 'TS 工程自动编译', (r9.message || '') + ' ' + String(r9.compileStdout || '').slice(0, 300));
+    if (r9.ok) {
+        var a9 = archive(r9.toolpkgPath);
+        ok(a9.names.indexOf('dist/main.js') >= 0, '编译产物 dist/main.js 进包');
+        ok(!a9.names.some(function (n) { return /\.ts$/.test(n); }), '源码 .ts 不进包');
+    }
+
+    // 10. 项目自带的 typescript 优先于 opm 自带的那份
+    var d10 = makeProject('tsown', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.tso', main: 'dist/main.js' }),
+        'tsconfig.json': JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' }, include: ['src/**/*.ts'] }),
+        'src/main.ts': 'export const x: number = 1;\n',
+        'node_modules/typescript/package.json': JSON.stringify({ name: 'typescript', version: '9.9.9', bin: { tsc: 'fake-tsc.js' } }),
+        'node_modules/typescript/fake-tsc.js': "var fs = require('fs');\nvar path = require('path');\nvar out = path.join(process.cwd(), 'dist');\nfs.mkdirSync(out, { recursive: true });\nfs.writeFileSync(path.join(out, 'main.js'), \"exports.MARK = 'own-typescript';\\n\");\n"
+    });
+    var r10 = await lib.runBuild({ projectDir: d10 });
+    ok(r10.ok, '项目自己的 typescript 能跑通', r10.message);
+    if (r10.ok) {
+        var a10 = archive(r10.toolpkgPath);
+        var main10 = a10.map['dist/main.js'] === undefined ? '' : a10.map['dist/main.js'].toString();
+        ok(main10.indexOf('own-typescript') >= 0, '用的是项目里的那份 typescript', main10.slice(0, 80));
+    }
+
+    // 11. 没有 tsconfig.json 就是 JS 工程：即使有 .ts 也不编译
+    var d11 = makeProject('jstsfiles', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.jst' }),
+        'main.js': 'module.exports = 1;\n',
+        'src/helper.ts': 'export const y = 1;\n'
+    });
+    var r11 = await lib.runBuild({ projectDir: d11 });
+    ok(r11.ok, '没有 tsconfig 时按 JS 工程构建', r11.message);
+    equal(r11.mode, 'js', '判据只看 tsconfig.json');
+    if (r11.ok) { ok(archive(r11.toolpkgPath).names.indexOf('src/helper.ts') < 0, '.ts 源码不进包'); }
 
     // 8. 模拟加载（simulate）
     var sim = require('../dist/commands/simulate.js');

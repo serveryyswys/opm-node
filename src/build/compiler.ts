@@ -1,16 +1,18 @@
 /**
- * 编译器：调 tsc 把项目的 TS 源码编译成 JS。
+ * 编译器：用 **项目依赖里的那份 typescript** 编译 TS。
  *
- * 真机验证：
- *   - 沙盒 Tools.System.terminal.hiddenExec 能调 /usr/bin/tsc (v6.0.3)
- *   - tsc 报 TS5112（"CWD 有 tsconfig 又想单文件编译"）时需 -p 显式指定
+ * 只用 node:child_process 直接跑 tsc 的 JS 入口（process.execPath + typescript/bin），
+ * 不经过 shell。原因：OPM 原版走 Android 的 hiddenExec（有 /bin/sh），逐字移植过来后
+ * 在 Windows 上 `rm -rf` / `mkdir -p` / `find` / `$(...)` / 单引号统统不存在，
+ * 而且 tsc 还要 PATH 里有全局命令——结果就是「opm 根本不会自己编译 TS」。
  *
- * 编译产物放到一个临时输出目录，供后续可达性分析读取。
+ * 产物判据：输出目录里确实生成了 .js 产物（tsc 有类型错误时也常产出 JS），
+ * exitCode 只用于报错信息，不单独决定成败。
  */
-import { existsSync, readdirSync, openSync, closeSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readTextSafeAsync } from '../core/nodesafe';
 
 export interface CompileResult {
     ok: boolean;
@@ -24,7 +26,7 @@ export interface CompileResult {
 }
 
 export interface CompileOptions {
-    /** 项目根目录（Android 侧绝对路径） */
+    /** 项目根目录（绝对路径） */
     projectDir: string;
     /** 兜底输出目录（相对项目根，默认 .opm_build）——仅当 tsconfig 未声明 outDir 时使用 */
     outDirRel?: string;
@@ -53,14 +55,12 @@ function parseTsconfigLoose(raw: string): any {
             continue;
         }
         if (c === '"' || c === "'") { inStr = true; strQ = c; out += c; i += 1; continue; }
-        // 块注释
         if (c === '/' && c2 === '*') {
             i += 2;
             while (i < n && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
             i += 2;
             continue;
         }
-        // 行注释
         if (c === '/' && c2 === '/') {
             i += 2;
             while (i < n && raw[i] !== '\n') i += 1;
@@ -69,162 +69,171 @@ function parseTsconfigLoose(raw: string): any {
         out += c;
         i += 1;
     }
-    // 去尾逗号
     out = out.replace(/,(\s*[}\]])/g, '$1');
     return JSON.parse(out);
 }
 
-/** 读取并解析 tsconfig.json 的 compilerOptions.outDir / rootDir（相对项目根）；无则 null */
-async function readTsconfigOutDir(projectDir: string): Promise<{ outDir: string | null; rootDir: string | null }> {
+/** 读取 tsconfig 的 compilerOptions.outDir（相对项目根）；没有则 null */
+function readTsconfigOutDir(projectDir: string): string | null {
     try {
-        const r = await readTextSafeAsync(projectDir + '/tsconfig.json');
-        if (typeof r !== 'string') return { outDir: null, rootDir: null };
-        const j = parseTsconfigLoose(r);
+        const raw = readFileSync(join(projectDir, 'tsconfig.json'), 'utf8');
+        const j = parseTsconfigLoose(raw);
         const co = (j && j.compilerOptions) || {};
-        const norm = (v: any) => {
-            if (typeof v !== 'string' || !v.trim()) return null;
-            let t = v.trim();
-            if (t.indexOf('./') === 0) t = t.slice(2);
-            return t;
-        };
-        return { outDir: norm(co.outDir), rootDir: norm(co.rootDir) };
+        const v = co.outDir;
+        if (typeof v !== 'string' || !v.trim()) return null;
+        let t = v.trim().replace(/\\/g, '/');
+        if (t.indexOf('./') === 0) t = t.slice(2);
+        return t;
     } catch (e) {
-        return { outDir: null, rootDir: null };
+        return null;
     }
 }
 
-/** 清理旧构建中间产物（不碰 tsconfig outDir 里的实际产物） */
-async function cleanStaleBuildArtifacts(projectDir: string): Promise<void> {
-    const targets = [
-        projectDir + '/.opm_build',
-        projectDir + '/.opm_stage',
-        projectDir + '/.opm_verify'
-    ];
-    for (const t of targets) {
-        await hidden('rm -rf ' + shq(t), 20000);
+/** 清掉上一次构建的中间产物（不碰 tsconfig 声明的真正产物目录以外的源码） */
+function cleanStaleBuildArtifacts(projectDir: string): void {
+    for (const rel of ['.opm_build', '.opm_stage', '.opm_verify']) {
+        try { rmSync(join(projectDir, rel), { recursive: true, force: true }); } catch (e) { /* 删不掉不影响编译 */ }
     }
-    await hidden('find ' + shq(projectDir) + ' -maxdepth 3 -name ' + shq('*.tsbuildinfo') + ' -not -path "*/node_modules/*" -delete 2>/dev/null', 20000);
+    removeTsbuildinfo(projectDir, 3);
 }
 
-function shq(s: string): string {
-    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+function removeTsbuildinfo(dir: string, depth: number): void {
+    if (depth < 0) return;
+    let entries: any[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const it of entries) {
+        const name = String(it.name || '');
+        if (!name) continue;
+        const full = join(dir, name);
+        if (it.isDirectory()) {
+            if (name === 'node_modules' || name === '.git' || name.startsWith('.')) continue;
+            removeTsbuildinfo(full, depth - 1);
+        } else if (name.endsWith('.tsbuildinfo')) {
+            try { unlinkSync(full); } catch (e) { /* 忽略 */ }
+        }
+    }
+}
+
+interface TscEntry { entry: string; useNode: boolean }
+
+/**
+ * 找 tsc 的入口。优先级：**项目自己的 typescript** -> **opm 自带的那份**。
+ *
+ * 先解析 package.json 再按 bin 字段拼路径：typescript 的 exports 有白名单，
+ * lib/tsc.js 这类内部路径不在白名单里，直接 require.resolve 会被拒绝（TS 7 如此）。
+ */
+function resolveTscEntry(projectDir: string): TscEntry | null {
+    const bases = [projectDir, __dirname];
+    for (const base of bases) {
+        let manifestPath: string;
+        try {
+            manifestPath = require.resolve('typescript/package.json', { paths: [base] });
+        } catch (e) {
+            continue;
+        }
+        let relative: string | null = null;
+        try {
+            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            const bin = manifest.bin;
+            if (typeof bin === 'string') relative = bin;
+            else if (bin !== null && typeof bin === 'object' && typeof bin.tsc === 'string') relative = bin.tsc;
+        } catch (e) {
+            relative = null;
+        }
+        const candidates: string[] = relative === null ? [] : [relative];
+        candidates.push('lib/tsc.js', 'bin/tsc');
+        for (const candidate of candidates) {
+            const absolute = join(dirname(manifestPath), candidate.replace(/^\.\//, ''));
+            if (!existsSync(absolute)) continue;
+            let head = '';
+            try { head = readFileSync(absolute).subarray(0, 64).toString('utf8'); } catch (e) { head = ''; }
+            return { entry: absolute, useNode: absolute.endsWith('.js') || head.startsWith('#!') };
+        }
+    }
+    return null;
 }
 
 /**
- * 运行 tsc。
- * 用法：优先用项目自带的 tsconfig.json；若无，则以「src 目录全量 + 指定 outDir」编译。
+ * 编译项目。没有 tsconfig.json 就不编译（JS 工程，模式判定在 commands/build.ts）。
  */
 export async function compileProject(opts: CompileOptions): Promise<CompileResult> {
-    const projectDir = opts.projectDir;
-    const outDirRel = opts.outDirRel || '.opm_build';
+    const projectDir = resolve(opts.projectDir);
+    const tsconfigPath = join(projectDir, 'tsconfig.json');
     const timeoutMs = opts.timeoutMs || 180000;
 
-    const tsconfigPath = projectDir + '/tsconfig.json';
-    const hasTsconfig = await exists(tsconfigPath);
-
-    // 构建前清理旧构建中间产物（防止旧引用被打进包）
-    await cleanStaleBuildArtifacts(projectDir);
-
-    // 产物目录：有 tsconfig 且声明 outDir -> 用它；否则兜底 outDirRel
-    let effectiveOutDirRel = outDirRel;
-    let tcOutDir: string | null = null;
-    if (hasTsconfig) {
-        const tc = await readTsconfigOutDir(projectDir);
-        tcOutDir = tc.outDir;
-        if (tc.outDir) effectiveOutDirRel = tc.outDir;
-    }
-    const absOut = projectDir + '/' + effectiveOutDirRel;
-
-    // 清空产物目录（tsc 的输出目标，属构建中间态）
-    await hidden('rm -rf ' + shq(absOut) + ' && mkdir -p ' + shq(absOut), 20000);
-
-    let cmd: string;
-    if (hasTsconfig) {
-        if (tcOutDir) {
-            // tsconfig 已声明 outDir：原样用 -p，不覆盖
-            cmd = 'cd ' + shq(projectDir) + ' && tsc -p tsconfig.json 2>&1';
-        } else {
-            // tsconfig 无 outDir：覆盖到兜底目录，避免污染源码目录
-            cmd = 'cd ' + shq(projectDir) + ' && tsc -p tsconfig.json --outDir ' + shq(absOut) + ' 2>&1';
-        }
-    } else {
-        // 无 tsconfig：全量编译 src 下所有 ts
-        cmd = 'cd ' + shq(projectDir) + ' && tsc --outDir ' + shq(absOut) +
-              ' --module commonjs --target es2020 --esModuleInterop --skipLibCheck' +
-              ' $(find ' + shq(projectDir + '/src') + ' -name "*.ts" 2>/dev/null) 2>&1';
+    if (!existsSync(tsconfigPath)) {
+        return { ok: false, outDir: '', outputSummary: '0 js file(s)', stdout: '', stderr: '项目里没有 tsconfig.json', exitCode: -1 };
     }
 
-    const res = await hidden(cmd, timeoutMs);
-    const combined = res.output || '';
-    const exitCode = typeof res.exitCode === 'number' ? res.exitCode : (res.timedOut ? 124 : 0);
+    cleanStaleBuildArtifacts(projectDir);
 
-    // tsc 即便有类型错误（如 UI 上下文缺 ctx/Tools 声明这类非致命错误）也常会产出 JS。
-    // 因此判据 = 「输出目录里确实生成了 .js 产物」为主，exitCode 为辅。
-    const produced = await countJsFiles(absOut);
+    const declaredOutDir = readTsconfigOutDir(projectDir);
+    const effectiveOutDirRel = declaredOutDir || opts.outDirRel || '.opm_build';
+    const absOut = join(projectDir, effectiveOutDirRel);
+    try { rmSync(absOut, { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
+    mkdirSync(absOut, { recursive: true });
+
+    const tsc = resolveTscEntry(projectDir);
+    if (tsc === null) {
+        return {
+            ok: false,
+            outDir: effectiveOutDirRel,
+            outputSummary: '0 js file(s)',
+            stdout: '',
+            stderr: '找不到 typescript。请先 `npm i -D typescript`（opm 自己带了一份，正常安装不该走到这里）。',
+            exitCode: -1
+        };
+    }
+
+    const args = tsc.useNode ? [tsc.entry, '-p', tsconfigPath] : ['-p', tsconfigPath];
+    if (declaredOutDir === null) {
+        // tsconfig 没声明 outDir：覆盖到兜底目录，避免污染源码目录
+        args.push('--outDir', absOut);
+    }
+
+    // 输出重定向到**临时文件**而不是管道：受限环境里管道捕获子进程输出会失败（EPERM/空）
+    const logPath = join(tmpdir(), 'opm-tsc-' + process.pid + '-' + Date.now() + '.log');
+    const logFd = openSync(logPath, 'w');
+    let result: any;
+    try {
+        result = spawnSync(tsc.useNode ? process.execPath : tsc.entry, args, {
+            cwd: projectDir,
+            stdio: ['ignore', logFd, logFd],
+            timeout: timeoutMs
+        });
+    } finally {
+        closeSync(logFd);
+    }
+
+    let output = '';
+    try { output = readFileSync(logPath, 'utf8'); } catch (e) { output = ''; }
+    try { unlinkSync(logPath); } catch (e) { /* 忽略 */ }
+
+    const produced = countJsFiles(absOut);
+    const exitCode = typeof result.status === 'number' ? result.status : (result.error ? 1 : 0);
+    let stderr = '';
+    if (result.error) stderr = '无法启动 tsc：' + result.error.message;
 
     return {
         ok: produced > 0,
         outDir: effectiveOutDirRel,
         outputSummary: produced + ' js file(s)',
-        stdout: combined,
-        stderr: '',
+        stdout: output,
+        stderr: stderr,
         exitCode: exitCode
     };
 }
 
-/** 递归统计目录下 .js 文件数 */
-async function countJsFiles(dir: string): Promise<number> {
+/** 递归统计目录下 .js/.mjs/.cjs 文件数 */
+function countJsFiles(dir: string): number {
     let n = 0;
-    let entries: any[] = [];
-    try {
-        entries = readdirSync(dir, { withFileTypes: true }).map((e) => ({ name: e.name, isDirectory: e.isDirectory(), fileName: e.name }));
-    } catch (e) {
-        return 0;
-    }
+    let entries: any[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch (e) { return 0; }
     for (const it of entries) {
-        const name = it.name || it.fileName || '';
+        const name = String(it.name || '');
         if (!name) continue;
-        const isDir = it.isDirectory === true || it.type === 'directory' || it.directory === true;
-        if (isDir) {
-            n += await countJsFiles(dir.replace(/\/+$/, '') + '/' + name);
-        } else if (/\.(js|mjs|cjs)$/i.test(name)) {
-            n += 1;
-        }
+        if (it.isDirectory()) n += countJsFiles(join(dir, name));
+        else if (/\.(js|mjs|cjs)$/i.test(name)) n += 1;
     }
     return n;
-}
-
-/**
- * 执行外部命令。移植自 OPM 的 hidden()：平台调用由 Tools.System.terminal.hiddenExec
- * 换成 node:child_process。
- *
- * 输出走**文件描述符**而不是管道：受限沙箱里管道捕获子进程输出会失败（返回空），
- * 表现为"命令成功但读不到输出"。
- */
-async function hidden(command: string, timeoutMs: number): Promise<any> {
-    const logPath = tmpdir() + '/opm-exec-' + process.pid + '-' + Date.now() + '.txt';
-    let fd = -1;
-    try {
-        fd = openSync(logPath, 'w');
-        const r = spawnSync(command, {
-            shell: true,
-            stdio: ['ignore', fd, fd],
-            timeout: timeoutMs
-        });
-        closeSync(fd);
-        fd = -1;
-        const output = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
-        return { output: output, exitCode: typeof r.status === 'number' ? r.status : (r.error ? 1 : 0), timedOut: r.error !== undefined && String(r.error).indexOf('ETIMEDOUT') >= 0 };
-    } catch (e) {
-        if (fd >= 0) {
-            try { closeSync(fd); } catch { /* ignore */ }
-        }
-        return { output: String(e), exitCode: 1, timedOut: false };
-    } finally {
-        try { if (existsSync(logPath)) unlinkSync(logPath); } catch { /* ignore */ }
-    }
-}
-
-async function exists(p: string): Promise<boolean> {
-    return existsSync(p);
 }
