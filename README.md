@@ -20,6 +20,7 @@ npm i -D @serveryyswys/opm @serveryyswys/node.operit
 opm init                      # 在当前目录
 opm init ./my-plugin          # 或指定目录
 opm init --no-install         # 只写文件，不跑 npm install
+opm init --verbose            # 顺带打印它替你做的判断（toolpkg_id、outDir 对齐）
 ```
 
 它只管三件最容易写错的事：
@@ -52,25 +53,37 @@ npm run build                  # npm 会把 node_modules/.bin/opm 放进 PATH
 其他命令：
 
 ```bash
-opm build [项目目录] [--out <名字>] [--out-dir <目录>] [--skip-compile] [--dry-run] [--no-install]
+opm build [项目目录] [--out <名字>] [--out-dir <目录>] [--skip-compile] [--no-install]
 opm verify [项目目录] [--skip-compile] [--no-install]
 opm version [项目目录]
 opm help
 ```
 
-输出只说结果，过程说明用 `--verbose`：
+输出是**全英文、单行的结果**：成功一行，失败是 `error:` 加逐条原因。颜色按终端能力自动开关
+（`NO_COLOR` / `FORCE_COLOR` / 非 tty / `TERM=dumb`），重定向到文件时不会夹带转义序列。
 
 ```
 $ opm build
-✓ D:\pkg\my.toolpkg  (26 个文件, 208.3 KB)
+Packed 26 files (208.3 KB) -> D:\pkg\opmbuild\my.toolpkg
 
 $ opm verify
-✓ 校验通过
+Checked 26 files, nothing written
+```
+
+失败时长这样（不动手改就一定会以同样的方式失败一次）：
+
+```
+$ opm build
+error: refusing to pack: the contract marks some bare specifiers planned/unsupported
+  main.js -> readline: "readline" is marked planned in the node.operit contract, so the build must fail.
+  note: ...
 ```
 
 `verify` 与 `build` 跑同一条流水线，区别是**完全不落盘**，所以适合放进 CI 当门禁。
 它检查：manifest 字段（含 toolpkg_id 是否还是 `com.example.` 占位）、子包入口、
-依赖与裸名归宿、资产齐全度，并给出归档文件数／体积／引入的包／node.operit 版本。
+依赖与裸名归宿、资产齐全度，外加一次静态加载模拟（`registerToolPkg` 是否定义、子包 `METADATA`
+能否解析、声明的 tool 是否都有对应实现）。模拟只做静态扫描、不执行脚本，所以动态拼出来的
+`registerToolPkg` 只会得到一条 `warning:`，不会让 verify 失败。
 
 项目目录默认为当前目录。产物默认落在 `<项目目录>/opmbuild/<项目目录名>.toolpkg`。
 
@@ -209,7 +222,7 @@ init / search / install / remove / manager / build / verify 七个工具。
 
 **GPL-3.0-or-later**（GNU 通用公共许可证第 3 版或更新版本）。见 `LICENSE`。
 
-本包部分实现移植自 [OperitPackageManager](https://github.com/yyswys-yjyj/OperitPackageManager)
-（同样以 GPL v3 发布）：`src/lib/packinfo.ts`、extra_files 的目录展开、以及收集模型的设计。
+构建流水线移植自 [OperitPackageManager](https://github.com/yyswys-yjyj/OperitPackageManager)
+（同样以 GPL v3 发布）：`src/build/` 与 `src/commands/` 是逐字移植，只把 `Tools.*` 换成 `node:*`。
 逐文件的对应关系在 `NOTICE` 里列了。
 

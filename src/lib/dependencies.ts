@@ -105,7 +105,7 @@ export function installDependencies(projectDir: string): { ok: boolean; output: 
         // 清不掉临时日志不影响结论
     }
     if (result.error !== undefined && result.error !== null) {
-        return { ok: false, output: output + '\n无法启动 npm：' + result.error.message };
+        return { ok: false, output: output + '\nunable to start npm: ' + result.error.message };
     }
     return { ok: result.status === 0, output };
 }

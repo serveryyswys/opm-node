@@ -217,13 +217,13 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     const manifestPath = join(projectDir, 'manifest.json');
     const manifestText = await readText(manifestPath);
     if (manifestText === null) {
-        return { ok: false, stage: 'manifest', message: '未找到 ' + manifestPath };
+        return { ok: false, stage: 'manifest', message: 'manifest.json not found: ' + manifestPath };
     }
     let manifest: any;
     try {
         manifest = JSON.parse(manifestText);
     } catch (e) {
-        return { ok: false, stage: 'manifest', message: 'manifest.json 解析失败：' + String(e) };
+        return { ok: false, stage: 'manifest', message: 'cannot parse manifest.json: ' + String(e) };
     }
     const mainField = manifest.main || manifest.entry || 'main.js';
     const entryArchive = normalizePath(String(mainField));
@@ -237,7 +237,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         shadowRoot = shadow.shadowRoot;
         shadowMsg = shadow.message;
     } catch (e) {
-        shadowMsg = '影子准备失败：' + String(e);
+        shadowMsg = 'cannot prepare the dependency shadow: ' + String(e);
     }
     const depsRoots: string[] = [projectDir];
     if (shadowRoot) depsRoots.push(shadowRoot);
@@ -267,7 +267,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
             const detail = firstErrorLine(c.stdout + '\n' + c.stderr);
             return {
                 ok: false, mode: mode, stage: 'compile',
-                message: 'tsc 编译失败（exit=' + c.exitCode + '）' + (detail ? '：' + detail : ''),
+                message: 'tsc failed (exit=' + c.exitCode + ')' + (detail ? ': ' + detail : ''),
                 compileStdout: compileStdout
             };
         }
@@ -352,7 +352,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     if (unresolvedDynamic.length > 0) {
         return {
             ok: false, mode: mode, stage: 'dynamic-require',
-            message: '存在无法确定前缀的动态 require（无法定位目标目录），请改为显式路径：' +
+            message: 'dynamic require without a static prefix cannot be mapped to a directory; use an explicit path: ' +
                 unresolvedDynamic.map(d => d.from + ':' + d.line).join(', '),
             dynamicRequires: reached.dynamicRequires,
             bareNames: reached.bareNames,
@@ -364,7 +364,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     if (reached.violations.length > 0) {
         return {
             ok: false, mode: mode, stage: 'contract-check',
-            message: '存在契约不允许的裸名（planned/unsupported），拒绝出包',
+            message: 'refusing to pack: the contract marks some bare specifiers planned/unsupported',
             violations: reached.violations,
             bareNames: reached.bareNames,
             compileStdout: compileStdout
@@ -375,7 +375,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     if (reached.missing.length > 0 && mode === 'ts') {
         return {
             ok: false, mode: mode, stage: 'reachability',
-            message: '存在无法解析的 require',
+            message: 'some require targets do not resolve',
             missing: reached.missing,
             bareNames: reached.bareNames,
             compileStdout: compileStdout
@@ -391,12 +391,12 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         const rel = normalizePath(String(rawRel || '').replace(/^\.\//, '').replace(/\/+$/, ''));
         if (!rel) continue;
         if (isExcludedShared(rel, excludePrefixes)) {
-            extraMissing.push(rel + '（命中排除前缀）');
+            extraMissing.push(rel + ' (matches an excluded prefix)');
             continue;
         }
         const expanded = await expandExtraEntry(projectDir, rel, excludePrefixes);
         if (expanded.length === 0) {
-            extraMissing.push(rel + '（空目录）');
+            extraMissing.push(rel + ' (empty directory)');
             continue;
         }
         for (const rel2 of expanded) {
@@ -409,7 +409,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
                 if (await exists(alt)) { disk = alt; exists0 = true; }
             }
             if (!exists0) {
-                extraMissing.push(rel2 + '（文件不存在）');
+                extraMissing.push(rel2 + ' (file not found)');
                 continue;
             }
             // 按扩展名分流：文本白名单走 read，其余（图片/字体/wasm/二进制）走 readBinary。
@@ -425,7 +425,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
             } else {
                 const b64 = await readBinaryBase64(disk);
                 if (b64 === null) {
-                    extraMissing.push(rel2 + '（读取失败）');
+                    extraMissing.push(rel2 + ' (read failed)');
                     continue;
                 }
                 files.set(rel2, { text: '', binary: b64, kind: 'extra' });
@@ -469,7 +469,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     if (!entryFile) {
         return {
             ok: false, mode: mode, stage: 'entry',
-            message: '入口 ' + entryArchive + ' 不在可达集合里',
+            message: 'entry ' + entryArchive + ' is not in the reachable set',
             compileStdout: compileStdout
         };
     }
@@ -490,7 +490,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
             ok: true,
             mode: mode,
             stage: 'done',
-            message: '校验通过（未写任何文件）：' + files.size + ' 个文件将进归档',
+            message: 'checked ' + files.size + ' files, nothing written',
             fileCount: files.size,
             bareNames: reached.bareNames,
             violations: reached.violations,
@@ -521,10 +521,10 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         ok: true,
         mode: mode,
         stage: 'done',
-        message: '构建成功（' + mode + ' 模式）：' + pack.message + (shadowMsg ? '｜' + shadowMsg : '') +
-                 (extraAdded.length ? '｜额外文件 +' + extraAdded.length : '') +
-                 (extraMissing.length ? '｜额外文件缺失 ' + extraMissing.length : '') +
-                 (packinfoAdded ? '｜PACKINFO' : ''),
+        message: 'build succeeded (' + mode + ' mode): ' + pack.message + (shadowMsg ? ', ' + shadowMsg : '') +
+                 (extraAdded.length ? ', extra files +' + extraAdded.length : '') +
+                 (extraMissing.length ? ', extra files missing ' + extraMissing.length : '') +
+                 (packinfoAdded ? ', PACKINFO' : ''),
         toolpkgPath: pack.toolpkgPath,
         fileCount: pack.fileCount,
         bareNames: reached.bareNames,

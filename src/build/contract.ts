@@ -82,8 +82,8 @@ export async function loadContract(projectDir: string, extraRoots?: string[]): P
     const dir = await locateNodeOperit(projectDir, extraRoots);
     if (!dir) {
         throw new Error(
-            '未找到 node.operit。请先在项目里执行 init / install，' +
-            '或运行 opm install ' + NODE_OPERIT_PKG
+            'node.operit not found. Run init or install in the project first, ' +
+            'or install ' + NODE_OPERIT_PKG
         );
     }
     if (CONTRACT_CACHE[dir]) return CONTRACT_CACHE[dir];
@@ -92,13 +92,13 @@ export async function loadContract(projectDir: string, extraRoots?: string[]): P
     let raw: any;
     try {
         const text = await readTextSafeAsync(p);
-        if (text === null) throw new Error('BUILTINS.json 读取为空');
+        if (text === null) throw new Error('BUILTINS.json read back empty');
         raw = JSON.parse(text);
     } catch (e) {
-        throw new Error('读取 BUILTINS.json 失败：' + String(e));
+        throw new Error('cannot read BUILTINS.json: ' + String(e));
     }
     if (!raw || typeof raw !== 'object' || !raw.builtins) {
-        throw new Error('BUILTINS.json 格式异常：缺少 builtins');
+        throw new Error('BUILTINS.json is malformed: no builtins section');
     }
 
     const contract: NodeOperitContract = {

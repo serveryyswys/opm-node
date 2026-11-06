@@ -16,10 +16,27 @@ Copyright 2026 serveryyswys
 本包部分实现移植自 **OperitPackageManager**，该项目同样以 GNU GPL v3 发布：
 <https://github.com/yyswys-yjyj/OperitPackageManager>
 
+构建流水线是**逐字移植**，只把宿主 API 从 `Tools.*` 换成 `node:fs` / `node:child_process`：
+
 | 本包文件 | 来源 |
 | --- | --- |
-| `src/lib/packinfo.ts` | `src/build/packinfo.ts`（PACKINFO 的字段顺序、YAML 规则、依赖反推） |
-| `src/lib/build.ts` 的 extra_files 展开 | `src/build/extrafiles.ts`（目录递归、跳过 node_modules 与点目录、深度上限） |
-| `src/lib/build.ts` 的收集模型 | `src/build/reachability.ts`（require 闭包 + extraEntries 种子 + excludePrefixes） |
+| `src/build/astscan.ts` | `src/build/astscan.ts` |
+| `src/build/compiler.ts` | `src/build/compiler.ts` |
+| `src/build/contract.ts` | `src/build/contract.ts` |
+| `src/build/entrypath.ts` | `src/build/entrypath.ts` |
+| `src/build/extrafiles.ts` | `src/build/extrafiles.ts` |
+| `src/build/globals.ts` | `src/build/globals.ts` |
+| `src/build/globalshadow.ts` | `src/build/globalshadow.ts`（在 Node 上退化为空操作：模块解析本来就存在） |
+| `src/build/packer.ts` | `src/build/packer.ts` |
+| `src/build/packinfo.ts` | `src/build/packinfo.ts` |
+| `src/build/reachability.ts` | `src/build/reachability.ts` |
+| `src/build/resolver.ts` | `src/build/resolver.ts` |
+| `src/build/rewriter.ts` | `src/build/rewriter.ts` |
+| `src/commands/build.ts` | `src/commands/build.ts` |
+| `src/commands/simulate.ts` | `src/commands/simulate.ts` |
+| `src/core/nodesafe.ts` | `src/core/nodesafe.ts` |
+
+本包自己写的是：命令行、`init`、版本报告、依赖补齐，以及用 AST 判断全局引用的
+`src/lib/globalscan.ts`。
 
 如果上述项目的版权持有者认为署名方式需要调整，请提出，我会改。

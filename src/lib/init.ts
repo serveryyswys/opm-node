@@ -164,7 +164,7 @@ export function initProject(options: InitOptions): InitResult {
             subpackages: []
         });
         created.push('manifest.json');
-        notes.push('manifest.json 里的 toolpkg_id 现在是 ' + toolpkgId + '，发布前请改成你自己的');
+        notes.push('manifest.json declares toolpkg_id ' + toolpkgId + '; change it to your own before publishing');
     } else {
         unchanged.push('manifest.json');
     }
@@ -189,7 +189,7 @@ export function initProject(options: InitOptions): InitResult {
             include: ['src/**/*.ts']
         });
         created.push('tsconfig.json');
-        notes.push('tsconfig 的 outDir 是 dist、rootDir 是 src，所以 manifest.main 要写 dist/main.js');
+        notes.push('tsconfig writes to dist from src, so manifest.main must be dist/main.js');
     } else if (existsSync(tsconfigPath)) {
         unchanged.push('tsconfig.json');
     }
@@ -200,9 +200,9 @@ export function initProject(options: InitOptions): InitResult {
         const installed = installDependencies(projectDir);
         installOutput = installed.output;
         if (!installed.ok) {
-            errors.push('npm install 失败：\n' + installOutput.trim());
+            errors.push('npm install failed:\n' + installOutput.trim());
         } else {
-            notes.push('已执行 npm install');
+            notes.push('ran npm install');
         }
     } else {
         nextSteps.push('npm install');

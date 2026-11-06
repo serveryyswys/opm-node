@@ -303,7 +303,7 @@ export async function collectReachable(opts: ReachabilityOptions): Promise<Reach
 
         const src = await readText(await diskPathOfMulti(cur, localRoot, depsRoots, opts.artifactDirRel));
         if (src === null) {
-            missing.push({ from: '', name: cur, reason: '文件不存在或读取失败' });
+            missing.push({ from: '', name: cur, reason: 'file does not exist or cannot be read' });
             continue;
         }
 
@@ -404,7 +404,7 @@ export async function collectReachable(opts: ReachabilityOptions): Promise<Reach
                         needFollow.push(localTarget);
                     }
                 } else {
-                    missing.push({ from: cur, name: req, reason: '相对路径解析失败' });
+                    missing.push({ from: cur, name: req, reason: 'relative path does not resolve' });
                 }
                 continue;
             }

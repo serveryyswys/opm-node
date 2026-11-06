@@ -162,7 +162,7 @@ export async function compileProject(opts: CompileOptions): Promise<CompileResul
     const timeoutMs = opts.timeoutMs || 180000;
 
     if (!existsSync(tsconfigPath)) {
-        return { ok: false, outDir: '', outputSummary: '0 js file(s)', stdout: '', stderr: '项目里没有 tsconfig.json', exitCode: -1 };
+        return { ok: false, outDir: '', outputSummary: '0 js file(s)', stdout: '', stderr: 'the project has no tsconfig.json', exitCode: -1 };
     }
 
     cleanStaleBuildArtifacts(projectDir);
@@ -180,7 +180,7 @@ export async function compileProject(opts: CompileOptions): Promise<CompileResul
             outDir: effectiveOutDirRel,
             outputSummary: '0 js file(s)',
             stdout: '',
-            stderr: '找不到 typescript。请先 `npm i -D typescript`（opm 自己带了一份，正常安装不该走到这里）。',
+            stderr: 'typescript not found. Run `npm i -D typescript` (opm ships its own copy, so a normal install should not get here).',
             exitCode: -1
         };
     }
@@ -212,7 +212,7 @@ export async function compileProject(opts: CompileOptions): Promise<CompileResul
     const produced = countJsFiles(absOut);
     const exitCode = typeof result.status === 'number' ? result.status : (result.error ? 1 : 0);
     let stderr = '';
-    if (result.error) stderr = '无法启动 tsc：' + result.error.message;
+    if (result.error) stderr = 'cannot start tsc: ' + result.error.message;
 
     return {
         ok: produced > 0,

@@ -20,7 +20,7 @@ export function shadowDirOf(_projectDir: string): string {
 }
 
 export async function prepareGlobalShadow(_projectDir: string): Promise<ShadowResult> {
-    return { shadowRoot: null, count: 0, dir: '', message: '依赖来源：本地' };
+    return { shadowRoot: null, count: 0, dir: '', message: 'dependencies: local' };
 }
 
 export async function cleanupGlobalShadow(_projectDir: string): Promise<void> {

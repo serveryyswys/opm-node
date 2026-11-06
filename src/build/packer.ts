@@ -13,7 +13,7 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createZip } from '../lib/zip';
 import { ArchiveFile } from './reachability';
 
@@ -39,12 +39,6 @@ export interface PackResult {
     /** 打进归档的文件数 */
     fileCount: number;
     message: string;
-}
-
-function join(a: string, b: string): string {
-    if (!a) return b;
-    if (!b) return a;
-    return a.endsWith('/') ? a + b : a + '/' + b;
 }
 
 function baseName(p: string): string {
@@ -82,9 +76,10 @@ export async function packToolpkg(opts: PackOptions): Promise<PackResult> {
     // 4. 压成 .toolpkg（zip，不含顶层目录）
     const name = opts.outName || baseName(opts.projectDir);
     // 与 opm-operit 的唯一差异：默认落盘目录是 <项目根>/opmbuild，而不是项目根的上一级。
+    // out_dir 按 README 的约定解释：相对路径挂到项目根下，绝对路径原样使用。
     const destDir = (opts.outDir && opts.outDir.trim())
-        ? opts.outDir.replace(/\/+$/, '')
-        : join(opts.projectDir.replace(/\/+$/, ''), 'opmbuild');
+        ? resolve(opts.projectDir, opts.outDir.trim())
+        : resolve(opts.projectDir, 'opmbuild');
     // 确保落盘目录存在
     mkdirSync(destDir, { recursive: true });
     const toolpkgPath = join(destDir, name + '.toolpkg');
@@ -95,7 +90,7 @@ export async function packToolpkg(opts: PackOptions): Promise<PackResult> {
             ok: false,
             toolpkgPath: toolpkgPath,
             fileCount: count,
-            message: '压缩失败：' + zipRes.message
+            message: 'compression failed: ' + zipRes.message
         };
     }
     // 清理组装临时目录
@@ -105,7 +100,7 @@ export async function packToolpkg(opts: PackOptions): Promise<PackResult> {
         ok: true,
         toolpkgPath: toolpkgPath,
         fileCount: count,
-        message: '已打包 ' + count + ' 个文件 -> ' + toolpkgPath
+        message: 'packed ' + count + ' files -> ' + toolpkgPath
     };
 }
 
@@ -142,6 +137,3 @@ async function writeFile(path: string, content: string): Promise<void> {
     writeFileSync(path, content, 'utf8');
 }
 
-function shq(s: string): string {
-    return "'" + String(s).replace(/'/g, "'\\''") + "'";
-}

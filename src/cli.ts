@@ -9,17 +9,22 @@
  *   npm run build        —— 工程的 package.json 里写 "build": "opm build"
  *                           （npm 会把 node_modules/.bin/opm 放进 PATH）
  *
+ * 输出约定：全英文、无 emoji；颜色走 lib/ui.ts，非 tty 自动退化为纯文本。
  * 失败一律走 process.exitCode，不调 process.exit()：后者会和 stdout 刷新竞态，
  * 把最后的报错截掉（node.operit 上踩过这个坑）。
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { runBuild } from './commands/build';
+import { runBuild, BuildReport } from './commands/build';
 import { simulateRegistration, simulateSubpackageMeta } from './commands/simulate';
 import { auditDependencies, installDependencies } from './lib/dependencies';
 import { describeVersions } from './lib/version';
 import { initProject } from './lib/init';
+import { style, errorLabel, warnLabel, noteLabel, indent } from './lib/ui';
+
+const NAME = '@serveryyswys/opm';
+const NODE_OPERIT = '@serveryyswys/node.operit';
 
 function ownVersion(): string {
     try {
@@ -31,30 +36,34 @@ function ownVersion(): string {
 }
 
 function usage(): string {
-    return [
-        '@serveryyswys/opm ' + ownVersion() + ' —— 把 Operit 插件工程打成 .toolpkg',
+    const head = style.bold(NAME + ' ' + ownVersion()) + ' ' + style.dim('pack an Operit plugin project into a .toolpkg');
+    const cmd = (text: string): string => '  ' + style.cyan(text);
+    const body = [
+        style.bold('Usage'),
+        cmd('opm init [dir] [--no-install] [--overwrite]'),
+        '      Make a project buildable: add scripts.build and dependency declarations,',
+        '      generate a manifest.json skeleton, and add tsconfig.json for TypeScript',
+        '      projects. Installs dependencies unless --no-install.',
         '',
-        '用法：',
-        '  opm init [项目目录] [--no-install] [--overwrite]',
-        '      把工程准备到能 build：补 scripts.build 与依赖声明、生成 manifest.json 骨架、',
-        '      TS 工程补 tsconfig.json；默认装依赖。',
+        cmd('opm build [dir] [--out <name>] [--out-dir <dir>] [--skip-compile] [--no-install]'),
+        '      Collect reachable modules, rewrite bare specifiers, reject unsupported',
+        '      dependencies, then write <dir>/opmbuild/<name>.toolpkg.',
         '',
-        '  opm build [项目目录] [--out <名字>] [--out-dir <目录>] [--skip-compile] [--dry-run] [--no-install]',
-        '      计算可达性、重写裸名、拦截不支持的依赖，压成 .toolpkg',
-        '      产物放在项目目录的上一级，名为 <项目目录名>.toolpkg',
+        cmd('opm verify [dir] [--skip-compile] [--no-install]'),
+        '      Dry run of build: manifest fields, entries, dependencies, bare specifier',
+        '      targets, assets and a static load simulation. Writes nothing, so it can',
+        '      gate CI.',
         '',
-        '  opm verify [项目目录] [--skip-compile] [--no-install]',
-        '      出包前干跑校验：manifest 字段、入口、依赖、裸名归宿、资产齐全度、统计。',
-        '      **完全不写文件**，所以可以在 CI 里当门禁用。',
+        cmd('opm version [dir]'),
+        '      Print versions of opm, the project, node.operit and the toolpkg manifest.',
         '',
-        '  opm version [项目目录]',
-        '      列出版本：opm 自身、目标工程、node.operit、toolpkg manifest',
+        cmd('opm help | --version'),
         '',
-        '  opm help | --version',
-        '',
-        '项目目录默认为当前目录。构建需要项目里已安装 @serveryyswys/node.operit —— ',
-        '它的 BUILTINS.json 是重写规则的唯一真源。'
+        style.dim('dir defaults to the current directory. Building requires'),
+        style.dim(NODE_OPERIT + ' in the project: its BUILTINS.json is'),
+        style.dim('the single source of truth for the rewrite rules.')
     ].join('\n');
+    return head + '\n\n' + body;
 }
 
 function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string> } {
@@ -101,6 +110,28 @@ function readBuildConfig(projectDir: string): Record<string, unknown> | null {
     }
 }
 
+/** 一条失败：error 行 + 悬停的细节行 */
+function printFailure(report: BuildReport): void {
+    const lines = [errorLabel() + ' ' + report.message];
+    if (report.violations !== undefined) {
+        for (const item of report.violations) {
+            lines.push('  ' + style.cyan(item.from) + style.gray(' -> ') + style.cyan(item.name) + ': ' + item.reason);
+        }
+    }
+    if (report.missing !== undefined) {
+        for (const item of report.missing) {
+            const from = item.from === '' ? '-' : item.from;
+            lines.push('  ' + style.cyan(from) + style.gray(' -> ') + style.cyan(item.name) + ': ' + item.reason);
+        }
+    }
+    console.error(lines.join('\n'));
+}
+
+/** 动词标签：先补齐宽度再上色，避免转义序列参与对齐 */
+function tag(verb: string, paint: (text: string) => string): string {
+    return paint(verb.padEnd(7));
+}
+
 async function main(argv: string[]): Promise<number> {
     const command = argv[0];
     const { positional, flags } = parseArgs(argv.slice(1));
@@ -123,29 +154,30 @@ async function main(argv: string[]): Promise<number> {
         });
 
         for (const item of result.created) {
-            console.log('  + ' + item);
+            console.log(tag('create', style.green) + item);
         }
         for (const item of result.updated) {
-            console.log('  ~ ' + item);
+            console.log(tag('update', style.yellow) + item);
         }
         for (const item of result.unchanged) {
-            console.log('  = ' + item + '（已存在，未改动）');
+            console.log(tag('skip', style.dim) + style.dim(item + ' (already present, left unchanged)'));
         }
         if (flags.has('verbose')) {
             for (const note of result.notes) {
-                console.log('  · ' + note);
+                console.log('  ' + noteLabel() + ' ' + note);
             }
         }
         if (!result.ok) {
             console.error('');
-            console.error('init 未能完成：');
+            console.error(errorLabel() + ' init did not complete');
             for (const error of result.errors) {
-                console.error('  ✗ ' + error);
+                console.error(indent(error, '  '));
             }
             return 1;
         }
         if (result.nextSteps.length > 0) {
             console.log('');
+            console.log(style.bold('Next'));
             for (const step of result.nextSteps) {
                 console.log('  ' + step);
             }
@@ -162,20 +194,21 @@ async function main(argv: string[]): Promise<number> {
         if (audit.missing.length > 0) {
             if (flags.has('no-install')) {
                 for (const name of audit.missing) {
-                    console.error('✗ 缺少依赖：' + name);
+                    console.error(errorLabel() + ' missing dependency: ' + style.cyan(name));
                 }
                 return 1;
             }
             const installed = installDependencies(projectDir);
             if (!installed.ok) {
-                console.error('✗ npm install 失败');
+                console.error(errorLabel() + ' npm install failed');
+                console.error(indent(installed.output.trim(), '  '));
                 return 1;
             }
         }
 
         const config = readBuildConfig(projectDir);
         if (config === null) {
-            console.error('✗ manifest.opmbuild.json 不是合法 JSON');
+            console.error(errorLabel() + ' manifest.opmbuild.json is not valid JSON');
             return 1;
         }
 
@@ -188,11 +221,18 @@ async function main(argv: string[]): Promise<number> {
             packinfo: (config.PACKINFO !== undefined ? config.PACKINFO : config.packinfo) as never
         });
 
-        if (!report.ok) {
-            console.error('✗ ' + report.message);
+        if (!report.ok || report.toolpkgPath === undefined) {
+            printFailure(report);
             return 1;
         }
-        console.log('✓ ' + report.toolpkgPath + '  (' + report.fileCount + ' 个文件)');
+        let size = '';
+        try {
+            size = ' (' + formatBytes(statSync(report.toolpkgPath).size) + ')';
+        } catch {
+            size = '';
+        }
+        const count = report.fileCount === undefined ? 0 : report.fileCount;
+        console.log(style.green(style.bold('Packed')) + ' ' + count + ' files' + size + style.gray(' -> ') + style.cyan(report.toolpkgPath));
         return 0;
     }
 
@@ -200,7 +240,7 @@ async function main(argv: string[]): Promise<number> {
         const projectDir = resolve(positional[0] === undefined ? process.cwd() : positional[0]);
         const config = readBuildConfig(projectDir);
         if (config === null) {
-            console.error('✗ manifest.opmbuild.json 不是合法 JSON');
+            console.error(errorLabel() + ' manifest.opmbuild.json is not valid JSON');
             return 1;
         }
         // verify = build 的前半段：走完全部检查与收集，不落盘。
@@ -214,17 +254,7 @@ async function main(argv: string[]): Promise<number> {
             packinfo: (config.PACKINFO !== undefined ? config.PACKINFO : config.packinfo) as never
         });
         if (!report.ok) {
-            console.error('✗ ' + report.message);
-            if (report.violations) {
-                for (const item of report.violations) {
-                    console.error('  ' + item.from + ' -> ' + item.name + '：' + item.reason);
-                }
-            }
-            if (report.missing) {
-                for (const item of report.missing) {
-                    console.error('  ' + (item.from || '') + ' -> ' + item.name + '：' + item.reason);
-                }
-            }
+            printFailure(report);
             return 1;
         }
         // 模拟加载：复刻 Operit 加载期的静态检查（不执行脚本、不落盘）。
@@ -235,7 +265,7 @@ async function main(argv: string[]): Promise<number> {
             try {
                 manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
             } catch {
-                console.error('✗ manifest.json 解析失败');
+                console.error(errorLabel() + ' manifest.json is not valid JSON');
                 return 1;
             }
             const mainRel = typeof manifest.main === 'string' && manifest.main !== '' ? manifest.main : 'main.js';
@@ -243,10 +273,10 @@ async function main(argv: string[]): Promise<number> {
             if (existsSync(mainPath)) {
                 const reg = simulateRegistration(readFileSync(mainPath, 'utf8'));
                 if (!reg.hasRegisterFn) {
-                    console.log('! ' + mainRel + ' 未检出 registerToolPkg 定义（静态检查，可能是动态写法）');
+                    console.log(warnLabel() + ' ' + style.cyan(mainRel) + ' has no registerToolPkg definition (static scan; it may be built dynamically)');
                 }
                 for (const issue of reg.issues) {
-                    console.log('! ' + mainRel + '：' + issue);
+                    console.log(warnLabel() + ' ' + style.cyan(mainRel) + ': ' + issue);
                 }
             }
             const subs = Array.isArray(manifest.subpackages) ? manifest.subpackages : [];
@@ -258,22 +288,23 @@ async function main(argv: string[]): Promise<number> {
                 }
                 const entryPath = join(projectDir, entry);
                 if (!existsSync(entryPath)) {
-                    console.error('✗ 子包入口不存在：' + entry);
+                    console.error(errorLabel() + ' subpackage entry not found: ' + style.cyan(entry));
                     return 1;
                 }
                 const meta = simulateSubpackageMeta(entry, readFileSync(entryPath, 'utf8'));
                 if (!meta.hasMeta) {
-                    console.log('! ' + entry + ' 没有 METADATA 块');
+                    console.log(warnLabel() + ' ' + style.cyan(entry) + ' has no METADATA block');
                 } else if (!meta.parsed) {
-                    console.error('✗ ' + entry + ' 的 METADATA 解析失败');
+                    console.error(errorLabel() + ' cannot parse METADATA in ' + style.cyan(entry));
                     return 1;
                 }
                 for (const issue of meta.issues) {
-                    console.log('! ' + entry + '：' + issue.tool + ' — ' + issue.reason);
+                    console.log(warnLabel() + ' ' + style.cyan(entry) + ': ' + style.bold(issue.tool) + ' - ' + issue.reason);
                 }
             }
         }
-        console.log('✓ ' + report.message);
+        const checked = report.fileCount === undefined ? 0 : report.fileCount;
+        console.log(style.green(style.bold('Checked')) + ' ' + checked + ' files, nothing written');
         return 0;
     }
 
@@ -283,12 +314,12 @@ async function main(argv: string[]): Promise<number> {
             console.log(line);
         }
         for (const error of report.errors) {
-            console.error('  ! ' + error);
+            console.error('  ' + warnLabel() + ' ' + error);
         }
         return report.errors.length > 0 ? 1 : 0;
     }
 
-    console.error('未知命令：' + command);
+    console.error(errorLabel() + ' unknown command "' + command + '"');
     console.error('');
     console.error(usage());
     return 1;
@@ -297,6 +328,6 @@ async function main(argv: string[]): Promise<number> {
 main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
 }).catch((error) => {
-    console.error('✗ ' + (error && error.message ? error.message : String(error)));
+    console.error(errorLabel() + ' ' + (error && error.message ? error.message : String(error)));
     process.exitCode = 1;
 });

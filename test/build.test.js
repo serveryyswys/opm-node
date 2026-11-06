@@ -7,6 +7,7 @@
 
 var fs = require('fs');
 var path = require('path');
+var childProcess = require('child_process');
 var lib = require('../dist/index.js');
 
 var passed = 0;
@@ -224,6 +225,26 @@ async function run() {
     equal(parsed.toolCount, 1, 'METADATA 的 tool 数');
     var noMeta = sim.simulateSubpackageMeta('packages/x.js', 'module.exports = 1;\n');
     ok(noMeta.hasMeta === false, '没有 METADATA 时如实报告');
+
+    // 12. 终端颜色：NO_COLOR 优先，其次 FORCE_COLOR，非 tty 一律关
+    var uiPath = path.join(__dirname, '..', 'dist', 'lib', 'ui.js');
+    function styleIn(env) {
+        var probe = 'process.stdout.write(JSON.stringify(require(' + JSON.stringify(uiPath) + ').style.bold("x")))';
+        var r = childProcess.spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8', env: env });
+        return r.stdout || '';
+    }
+    var ESCAPE = '\\u001b[';
+    function envWith(overrides) {
+        var env = Object.assign({}, process.env);
+        delete env.NO_COLOR;
+        delete env.FORCE_COLOR;
+        delete env.TERM;
+        Object.keys(overrides).forEach(function (k) { env[k] = overrides[k]; });
+        return env;
+    }
+    ok(styleIn(envWith({ FORCE_COLOR: '1' })).indexOf(ESCAPE) >= 0, 'FORCE_COLOR=1 时输出 ANSI 序列');
+    ok(styleIn(envWith({ NO_COLOR: '1', FORCE_COLOR: '1' })).indexOf(ESCAPE) < 0, 'NO_COLOR 优先于 FORCE_COLOR');
+    ok(styleIn(envWith({})).indexOf(ESCAPE) < 0, '输出不是 tty 时不带转义序列');
 
     console.log('');
     if (failures.length > 0) {

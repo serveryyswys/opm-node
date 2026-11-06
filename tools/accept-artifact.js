@@ -23,20 +23,20 @@ var path = require('path');
 var childProcess = require('child_process');
 
 function fail(message) {
-    console.error('✗ ' + message);
+    console.error('error: ' + message);
     process.exitCode = 1;
 }
 
 function main() {
     var target = process.argv[2];
     if (!target) {
-        console.error('用法：node tools/accept-artifact.js <x.toolpkg>');
+        console.error('usage: node tools/accept-artifact.js <x.toolpkg>');
         process.exitCode = 2;
         return;
     }
     var abs = path.resolve(target);
     if (!fs.existsSync(abs)) {
-        fail('产物不存在：' + abs);
+        fail('artifact not found: ' + abs);
         return;
     }
 
@@ -73,7 +73,7 @@ function main() {
     var out = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
     fs.rmSync(logPath, { force: true });
     if (result.status !== 0) {
-        fail('.NET ZipArchive 无法打开该归档：' + out.trim().slice(0, 300));
+        fail('.NET ZipArchive cannot open the archive: ' + out.trim().slice(0, 300));
         return;
     }
 
@@ -83,13 +83,13 @@ function main() {
     var manifest = (out.match(/manifest=([A-Z]+)/) || [])[1] || '';
 
     var ok = true;
-    if (!(entries > 0)) { fail('归档为空'); ok = false; }
-    if (uncompressed !== 0) { fail(uncompressed + ' 个条目不是 stored（与 OPM 产物不一致，Operit 可能装不上）'); ok = false; }
-    if (first !== 'manifest.json') { fail('首条目不是 manifest.json（实际 ' + first + '）'); ok = false; }
-    if (manifest !== 'OK') { fail('manifest.json 不可用（' + manifest + '）'); ok = false; }
+    if (!(entries > 0)) { fail('the archive is empty'); ok = false; }
+    if (uncompressed !== 0) { fail(uncompressed + ' entries are not stored (OPM artifacts are stored; Operit may refuse this package)'); ok = false; }
+    if (first !== 'manifest.json') { fail('first entry is not manifest.json (got ' + first + ')'); ok = false; }
+    if (manifest !== 'OK') { fail('manifest.json is unusable (' + manifest + ')'); ok = false; }
 
     if (ok) {
-        console.log('✓ 归档验收通过：' + entries + ' 个条目，全部 stored，manifest.json 置首');
+        console.log('Accepted ' + entries + ' entries, all stored, manifest.json first');
     }
 }
 

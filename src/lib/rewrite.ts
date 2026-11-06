@@ -187,7 +187,7 @@ export function rewriteModule(env: RewriteEnv, archivePath: string, source: stri
         if (spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/')) {
             const resolved = withCandidates(env, resolveRelative(archivePath, spec));
             if (resolved === null) {
-                errors.push(archivePath + ' 里 require(\'' + spec + '\') 解析不到文件');
+                errors.push(archivePath + ' requires \'' + spec + '\' but it does not resolve to a file');
                 continue;
             }
             diagnostics.push({ file: archivePath, spec, kind: 'relative', target: resolved });
@@ -200,14 +200,14 @@ export function rewriteModule(env: RewriteEnv, archivePath: string, source: stri
         if (builtin !== undefined) {
             if (builtin.status === 'planned' || builtin.status === 'unsupported') {
                 errors.push(
-                    archivePath + ' 依赖 ' + spec + '，契约里它是 ' + builtin.status + '，构建中止。\n' +
-                    '    原因：' + (builtin.note === undefined ? '（契约未注明）' : builtin.note)
+                    archivePath + ' depends on ' + spec + ', which the contract marks as ' + builtin.status + ', so the build stops.\n' +
+                    '    note: ' + (builtin.note === undefined ? '(not stated in the contract)' : builtin.note)
                 );
                 continue;
             }
             const target = env.nodeOperitArchiveDir + '/' + env.contract.distDir + '/' + builtin.subpath + '.js';
             if (env.locate(target) === null) {
-                errors.push(archivePath + ' 依赖 ' + spec + '，但归档里找不到 ' + target + '（node.operit 装得不完整？）');
+                errors.push(archivePath + ' depends on ' + spec + ' but ' + target + ' is missing from the archive (incomplete node.operit install?)');
                 continue;
             }
             diagnostics.push({ file: archivePath, spec, kind: 'builtin', target });
@@ -219,8 +219,8 @@ export function rewriteModule(env: RewriteEnv, archivePath: string, source: stri
         const packageEntry = resolvePackageEntry(env, spec);
         if (packageEntry === null) {
             errors.push(
-                archivePath + ' 里 require(\'' + spec + '\') 既不是 Node 内建、也不在 node_modules 里。\n' +
-                '    契约表里没有这个名字，node_modules/' + spec + ' 也不存在。'
+                archivePath + ' requires \'' + spec + '\', which is neither a Node builtin nor a node_modules package.\n' +
+                '    The contract does not list that name and node_modules/' + spec + ' does not exist.'
             );
             continue;
         }

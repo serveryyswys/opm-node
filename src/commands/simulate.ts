@@ -79,7 +79,7 @@ export function simulateRegistration(mainText: string): RegistrationResult {
             ast = acorn.parse(mainText, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true });
         }
     } catch (e) {
-        res.issues.push('main 脚本无法用 acorn 解析：' + String(e));
+        res.issues.push('cannot parse the main script with acorn: ' + String(e));
         void astRes;
         return res;
     }
@@ -105,7 +105,7 @@ export function simulateRegistration(mainText: string): RegistrationResult {
     };
     walk(ast);
     res.registrationApis = Array.from(apis);
-    if (!res.hasRegisterFn) res.issues.push('main 脚本未导出/定义 registerToolPkg');
+    if (!res.hasRegisterFn) res.issues.push('the main script does not export or define registerToolPkg');
     return res;
 }
 
@@ -119,7 +119,7 @@ export function simulateSubpackageMeta(entryRel: string, entryText: string): Sub
     };
     const metaText = extractMetadataFromJs(entryText);
     if (!metaText) {
-        out.issues.push({ tool: '-', reason: '缺少 METADATA 注释块' });
+        out.issues.push({ tool: '-', reason: 'no METADATA comment block' });
         return out;
     }
     out.hasMeta = true;
@@ -128,34 +128,34 @@ export function simulateSubpackageMeta(entryRel: string, entryText: string): Sub
     try {
         meta = hjsonParse(metaText);
     } catch (e) {
-        out.issues.push({ tool: '-', reason: 'METADATA 解析失败：' + String(e) });
+        out.issues.push({ tool: '-', reason: 'cannot parse METADATA: ' + String(e) });
         return out;
     }
     out.parsed = true;
     if (!meta || typeof meta !== 'object') {
-        out.issues.push({ tool: '-', reason: 'METADATA 不是对象' });
+        out.issues.push({ tool: '-', reason: 'METADATA is not an object' });
         return out;
     }
     if (typeof meta.name !== 'string' || !meta.name.trim()) {
-        out.issues.push({ tool: '-', reason: '缺少 name 字段' });
+        out.issues.push({ tool: '-', reason: 'no name field' });
     } else {
         out.name = meta.name;
     }
     const tools = meta.tools;
     if (!Array.isArray(tools)) {
-        out.issues.push({ tool: '-', reason: '缺少 tools 数组' });
+        out.issues.push({ tool: '-', reason: 'no tools array' });
         return out;
     }
     out.toolCount = tools.length;
     out.tools = [];
     for (const t of tools) {
-        if (!t || typeof t !== 'object') { out.issues.push({ tool: '?', reason: 'tool 不是对象' }); continue; }
+        if (!t || typeof t !== 'object') { out.issues.push({ tool: '?', reason: 'tool is not an object' }); continue; }
         const tn = typeof t.name === 'string' ? t.name : '';
-        if (!tn) { out.issues.push({ tool: '?', reason: 'tool 缺少 name' }); continue; }
+        if (!tn) { out.issues.push({ tool: '?', reason: 'tool has no name' }); continue; }
         out.tools.push(tn);
-        if (!t.description) out.issues.push({ tool: tn, reason: '缺少 description' });
+        if (!t.description) out.issues.push({ tool: tn, reason: 'no description' });
         if (t.parameters !== undefined && !Array.isArray(t.parameters)) {
-            out.issues.push({ tool: tn, reason: 'parameters 不是数组' });
+            out.issues.push({ tool: tn, reason: 'parameters is not an array' });
         }
     }
     return out;

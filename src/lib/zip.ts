@@ -54,20 +54,20 @@ export interface ZipOptions {
 // 那个字符串一旦被当成归档路径写进 zip，Operit 就报 "Failed to parse toolpkg file"。
 function assertArchivePath(entryPath: string): void {
     if (entryPath === '') {
-        throw new Error('归档路径不能为空');
+        throw new Error('archive path must not be empty');
     }
     if (entryPath.indexOf('\\') >= 0) {
-        throw new Error('归档路径不能用反斜杠：' + entryPath);
+        throw new Error('archive path must not contain a backslash: ' + entryPath);
     }
     if (entryPath.charAt(0) === '/') {
-        throw new Error('归档路径不能是绝对路径：' + entryPath);
+        throw new Error('archive path must be relative: ' + entryPath);
     }
     for (const segment of entryPath.split('/')) {
         if (segment === '..') {
-            throw new Error('归档路径不能包含 ..：' + entryPath);
+            throw new Error('archive path must not contain "..": ' + entryPath);
         }
         if (segment === '.' || segment === '') {
-            throw new Error('归档路径不能包含 . 或空段：' + entryPath);
+            throw new Error('archive path must not contain "." or an empty segment: ' + entryPath);
         }
     }
 }
@@ -169,7 +169,7 @@ export function readZip(buffer: Buffer): ZipEntry[] {
         }
     }
     if (end < 0) {
-        throw new Error('不是 zip：找不到 End of Central Directory');
+        throw new Error('not a zip file: end of central directory not found');
     }
     const count = buffer.readUInt16LE(end + 10);
     let cursor = buffer.readUInt32LE(end + 16);
@@ -177,7 +177,7 @@ export function readZip(buffer: Buffer): ZipEntry[] {
 
     for (let index = 0; index < count; index += 1) {
         if (buffer.readUInt32LE(cursor) !== 0x02014b50) {
-            throw new Error('不是 zip：中央目录项签名不对（第 ' + index + ' 项）');
+            throw new Error('not a zip file: bad central directory signature at entry ' + index);
         }
         const method = buffer.readUInt16LE(cursor + 10);
         const compressedSize = buffer.readUInt32LE(cursor + 20);

@@ -245,7 +245,7 @@ export async function resolveBareName(
     roots?: string[]
 ): Promise<ResolvedBare> {
     const raw = String(name || '').trim();
-    if (!raw) throw new ResolveError('空裸名');
+    if (!raw) throw new ResolveError('empty bare specifier');
 
     const isNodePrefix = raw.startsWith('node:');
     const base = normalizeBuiltinName(raw);
@@ -260,8 +260,8 @@ export async function resolveBareName(
     if (entry) {
         if (entry.status === 'planned' || entry.status === 'unsupported') {
             throw new ResolveError(
-                '裸名 "' + base + '" 在 node.operit 契约里为 ' + entry.status +
-                '，构建必须失败。' + (entry.note ? '\n  note: ' + entry.note : '')
+                '"' + base + '" is marked ' + entry.status + ' in the node.operit contract, ' +
+                'so the build must fail.' + (entry.note ? '\n  note: ' + entry.note : '')
             );
         }
         const archivePath = normalizePath(subpathToInstallRelPath(contract, entry.subpath));
@@ -270,7 +270,7 @@ export async function resolveBareName(
 
     // 带 node: 前缀但不是已知内建 -> 报错（避免静默）
     if (isNodePrefix) {
-        throw new ResolveError('未知的 node: 内建 "' + raw + '"');
+        throw new ResolveError('unknown node: builtin "' + raw + '"');
     }
 
     // npm 包
@@ -280,7 +280,7 @@ export async function resolveBareName(
     }
 
     throw new ResolveError(
-        '无法解析裸名 "' + raw + '"：既不是 node.operit 内建，也不在 node_modules 中'
+        'cannot resolve "' + raw + '": it is neither a node.operit builtin nor a node_modules package'
     );
 }
 

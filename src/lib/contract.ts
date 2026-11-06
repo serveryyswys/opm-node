@@ -52,8 +52,8 @@ export function findNodeOperitDir(projectDir: string): string {
         }
     }
     throw new ContractError(
-        '找不到 ' + NODE_OPERIT_PACKAGE + '（在 ' + projectDir + ' 下找过 ' + NODE_OPERIT_DIR + '）。\n' +
-        '它是重写规则的来源，必须先安装：npm install -D ' + NODE_OPERIT_PACKAGE
+        NODE_OPERIT_PACKAGE + ' not found (looked for ' + NODE_OPERIT_DIR + ' under ' + projectDir + ').\n' +
+        'It is the source of the rewrite rules, so install it first: npm install -D ' + NODE_OPERIT_PACKAGE
     );
 }
 
@@ -63,11 +63,11 @@ export function loadContract(nodeOperitDir: string): Contract {
     try {
         raw = JSON.parse(readFileSync(contractPath, 'utf8'));
     } catch (error) {
-        throw new ContractError('读取契约表失败：' + contractPath + '\n' + String(error));
+        throw new ContractError('cannot read the contract table: ' + contractPath + '\n' + String(error));
     }
     const record = raw as Partial<Contract> & { builtins?: Record<string, BuiltinEntry> };
     if (record.builtins === undefined || typeof record.builtins !== 'object') {
-        throw new ContractError('契约表缺少 builtins 段：' + contractPath);
+        throw new ContractError('the contract table has no builtins section: ' + contractPath);
     }
     return {
         package: record.package === undefined ? NODE_OPERIT_PACKAGE : record.package,

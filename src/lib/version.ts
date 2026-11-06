@@ -21,10 +21,17 @@ function readVersion(path: string): string | null {
     }
 }
 
+/** 名字列宽，保证四行对齐 */
+const LABEL = 14;
+
+function row(label: string, value: string): string {
+    return label.padEnd(LABEL) + value;
+}
+
 export function describeVersions(projectDir: string | undefined, opmVersion: string): VersionReport {
     const lines: string[] = [];
     const errors: string[] = [];
-    lines.push('opm            ' + opmVersion);
+    lines.push(row('opm', opmVersion));
 
     if (projectDir === undefined) {
         return { opm: opmVersion, lines, errors };
@@ -32,32 +39,32 @@ export function describeVersions(projectDir: string | undefined, opmVersion: str
 
     const dir = resolve(projectDir);
     if (!existsSync(dir)) {
-        errors.push('目录不存在：' + dir);
+        errors.push('directory not found: ' + dir);
         return { opm: opmVersion, lines, errors };
     }
 
     const projectVersion = readVersion(join(dir, 'package.json'));
-    lines.push('工程           ' + (projectVersion === null ? '（无 package.json 或未声明 version）' : projectVersion));
+    lines.push(row('project', projectVersion === null ? '(no package.json, or no version field)' : projectVersion));
 
     const nodeOperitVersion = readVersion(join(dir, 'node_modules/@serveryyswys/node.operit/package.json'));
     if (nodeOperitVersion === null) {
-        errors.push('工程里没装 @serveryyswys/node.operit（opm build 需要它提供 BUILTINS.json 契约）');
+        errors.push('@serveryyswys/node.operit is not installed here (opm build needs its BUILTINS.json contract)');
     } else {
-        lines.push('node.operit    ' + nodeOperitVersion);
+        lines.push(row('node.operit', nodeOperitVersion));
     }
 
     const toolpkgManifest = join(dir, 'manifest.json');
     if (existsSync(toolpkgManifest)) {
         try {
             const parsed = JSON.parse(readFileSync(toolpkgManifest, 'utf8')) as { toolpkg_id?: unknown; version?: unknown };
-            const id = typeof parsed.toolpkg_id === 'string' ? parsed.toolpkg_id : '（未声明 toolpkg_id）';
-            const version = typeof parsed.version === 'string' ? parsed.version : '（未声明 version）';
-            lines.push('toolpkg        ' + id + ' ' + version);
+            const id = typeof parsed.toolpkg_id === 'string' ? parsed.toolpkg_id : '(no toolpkg_id field)';
+            const version = typeof parsed.version === 'string' ? parsed.version : '(no version field)';
+            lines.push(row('toolpkg', id + ' ' + version));
         } catch (error) {
-            errors.push('manifest.json 不是合法 JSON：' + String(error));
+            errors.push('manifest.json is not valid JSON: ' + String(error));
         }
     } else {
-        lines.push('toolpkg        （无 manifest.json，这不是一个 Operit 工具包工程）');
+        lines.push(row('toolpkg', '(no manifest.json, so this is not an Operit tool package project)'));
     }
 
     return { opm: opmVersion, lines, errors };
