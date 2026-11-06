@@ -1,6 +1,6 @@
 {
   "name": "@serveryyswys/opm",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Build an Operit plugin project into a .toolpkg from plain Node, with no Operit runtime involved",
   "license": "GPL-3.0-or-later",
   "author": "serveryyswys",

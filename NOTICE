@@ -21,6 +21,7 @@ Copyright 2026 serveryyswys
 | 本包文件 | 来源 |
 | --- | --- |
 | `src/build/astscan.ts` | `src/build/astscan.ts` |
+| `src/build/changelog.ts` | `src/build/changelog.ts`（只移植读取侧：候选文件名、版本归一化、按版本取简述；生成侧留在 Operit 版 OPM） |
 | `src/build/compiler.ts` | `src/build/compiler.ts` |
 | `src/build/contract.ts` | `src/build/contract.ts` |
 | `src/build/entrypath.ts` | `src/build/entrypath.ts` |

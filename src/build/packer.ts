@@ -28,7 +28,7 @@ export interface PackOptions {
     outName?: string;
     /** 临时组装目录（绝对路径） */
     stageDir: string;
-    /** 产物落盘目录（绝对路径），默认为项目根的上一级目录 */
+    /** 产物落盘目录；默认 <项目根>/opmbuild，相对路径按项目根解析 */
     outDir?: string;
 }
 
@@ -75,8 +75,8 @@ export async function packToolpkg(opts: PackOptions): Promise<PackResult> {
 
     // 4. 压成 .toolpkg（zip，不含顶层目录）
     const name = opts.outName || baseName(opts.projectDir);
-    // 与 opm-operit 的唯一差异：默认落盘目录是 <项目根>/opmbuild，而不是项目根的上一级。
-    // out_dir 按 README 的约定解释：相对路径挂到项目根下，绝对路径原样使用。
+    // 默认落盘目录 <项目根>/opmbuild（与 OPM 一致）。
+    // out_dir 语义：相对路径挂到项目根下，绝对路径原样使用。
     const destDir = (opts.outDir && opts.outDir.trim())
         ? resolve(opts.projectDir, opts.outDir.trim())
         : resolve(opts.projectDir, 'opmbuild');

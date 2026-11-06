@@ -190,16 +190,93 @@ async function run() {
         ok(main10.indexOf('own-typescript') >= 0, '用的是项目里的那份 typescript', main10.slice(0, 80));
     }
 
-    // 11. 没有 tsconfig.json 就是 JS 工程：即使有 .ts 也不编译
+    // 11. 没有 tsconfig.json 但 src/ 下有 .ts：仍判为 TS 模式（与 OPM 一致），
+    //     此时没有 tsconfig 可编，必须在 compile 阶段明确失败而不是悄悄按 JS 打包。
     var d11 = makeProject('jstsfiles', {
         'manifest.json': manifest({ toolpkg_id: 'top.real.jst' }),
         'main.js': 'module.exports = 1;\n',
         'src/helper.ts': 'export const y = 1;\n'
     });
     var r11 = await lib.runBuild({ projectDir: d11 });
-    ok(r11.ok, '没有 tsconfig 时按 JS 工程构建', r11.message);
-    equal(r11.mode, 'js', '判据只看 tsconfig.json');
-    if (r11.ok) { ok(archive(r11.toolpkgPath).names.indexOf('src/helper.ts') < 0, '.ts 源码不进包'); }
+    equal(r11.mode, 'ts', 'src 下有 .ts 即判为 TS 模式');
+    ok(!r11.ok, '缺 tsconfig 时构建失败');
+    equal(r11.stage, 'compile', '失败阶段是 compile');
+    ok(String(r11.message).indexOf('tsconfig.json') >= 0, '报错点明缺 tsconfig.json', r11.message);
+
+    // 11.5 只有 .js 的工程仍是 JS 模式
+    var d115 = makeProject('jsonly', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.jso' }),
+        'main.js': 'module.exports = 1;\n',
+        'src/helper.js': 'module.exports = 2;\n'
+    });
+    var r115 = await lib.runBuild({ projectDir: d115 });
+    ok(r115.ok, '纯 JS 工程构建成功', r115.message);
+    equal(r115.mode, 'js', '没有 tsconfig 也没有 .ts 就是 JS 模式');
+    if (r115.ok) { ok(archive(r115.toolpkgPath).names.indexOf('src/helper.js') >= 0, 'JS 种子全部进包'); }
+
+    // 13. USECHANGELOG：读项目根 CHANGELOG 进包 + 给 PACKINFO 提供该版本的简述
+    var d13 = makeProject('changelog', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.cl', version: '2.0.0' }),
+        'package.json': JSON.stringify({ name: 'x', version: '2.0.0', license: 'MIT', author: 'a <a@b.c> (https://x)' }),
+        'CHANGELOG': [
+            '# Changelog',
+            '',
+            '## [Unreleased]',
+            '- wip',
+            '',
+            '## [2.0.0] - 2026-11-07',
+            '- Pack the changelog into the toolpkg',
+            '- Fix the packer output directory',
+            '### Details',
+            '- internal note',
+            '',
+            '## [1.0.0] - 2026-01-01',
+            '- first',
+            ''
+        ].join('\n'),
+        'main.js': 'module.exports = 1;\n'
+    });
+    var r13 = await lib.runBuild({ projectDir: d13, packinfo: { enable: true }, useChangelog: { enable: true } });
+    ok(r13.ok, 'USECHANGELOG 构建成功', r13.message);
+    if (r13.ok) {
+        var a13 = archive(r13.toolpkgPath);
+        ok(a13.names.indexOf('CHANGELOG') >= 0, 'CHANGELOG 进包');
+        var pi13 = a13.map['PACKINFO'] === undefined ? '' : a13.map['PACKINFO'].toString();
+        ok(pi13.indexOf('author: a') >= 0, 'author 从 package.json 去掉邮箱与链接', pi13.slice(0, 200));
+        ok(pi13.indexOf('CHANGELOG: "') >= 0, 'PACKINFO 有 CHANGELOG 行', pi13);
+        ok(pi13.indexOf('Fix the packer output directory') >= 0, 'CHANGELOG 行只取该版本第一个 ### 之前的正文');
+        ok(pi13.indexOf('internal note') < 0, '### 之后的内容不进简述');
+        // 字段顺序：license 之后、dependencies 之前
+        var iLic = pi13.indexOf('license:');
+        var iClog = pi13.indexOf('CHANGELOG:');
+        var iDep = pi13.indexOf('dependencies:');
+        ok(iLic >= 0 && iClog > iLic, 'CHANGELOG 在 license 之后');
+        ok(iDep < 0 || iClog < iDep, 'CHANGELOG 在 dependencies 之前');
+    }
+
+    // 13.5 关掉 USECHANGELOG：即使有 CHANGELOG 文件也不进包、也不写 PACKINFO 的 CHANGELOG 行
+    var r135 = await lib.runBuild({ projectDir: d13, packinfo: { enable: true } });
+    ok(r135.ok, '不开 USECHANGELOG 也能构建', r135.message);
+    if (r135.ok) {
+        var a135 = archive(r135.toolpkgPath);
+        ok(a135.names.indexOf('CHANGELOG') < 0, '未开启时 CHANGELOG 不进包');
+        var pi135 = a135.map['PACKINFO'] === undefined ? '' : a135.map['PACKINFO'].toString();
+        ok(pi135.indexOf('CHANGELOG:') < 0, '未开启时 PACKINFO 没有 CHANGELOG 行', pi135);
+    }
+
+    // 13.6 manifest.version 不是语义化版本：跳过简述并在结果里留一条 note
+    var d136 = makeProject('changelogbad', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.clb', version: '2.0.0-Beta(2020)' }),
+        'CHANGELOG': '## [2.0.0-Beta]\n- x\n',
+        'main.js': 'module.exports = 1;\n'
+    });
+    var r136 = await lib.runBuild({ projectDir: d136, packinfo: { enable: true }, useChangelog: { enable: true } });
+    ok(r136.ok, '非语义化版本不阻断构建', r136.message);
+    if (r136.ok) {
+        ok(String(r136.message).indexOf('note:') >= 0, '结果里带 note 提示', r136.message);
+        var pi136 = archive(r136.toolpkgPath).map['PACKINFO'].toString();
+        ok(pi136.indexOf('CHANGELOG:') < 0, '非语义化版本不写 CHANGELOG 行');
+    }
 
     // 8. 模拟加载（simulate）
     var sim = require('../dist/commands/simulate.js');
