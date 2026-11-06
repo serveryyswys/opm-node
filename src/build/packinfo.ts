@@ -8,9 +8,8 @@
  * （PACKINFO 是可选字段）。
  *
  * 字段顺序（固定）：
- *   name -> description -> id -> version -> author -> license -> CHANGELOG -> dependencies
- * 每个字段「有才写，缺则跳过」：参数值优先于 manifest 值，manifest 没有时再看 package.json
- * （license / author）；全都没有就不写这一行。
+ *   name -> description -> id -> version -> author -> license -> dependencies
+ * 每个字段「有才写，缺则跳过」：参数值优先于 manifest 值；两者都没有就不写这一行。
  * id / version 恒有（manifest 是 build 的前提，必有 toolpkg_id / version）。
  *
  * dependencies：可达性分析收集到的裸名，过滤掉白名单（lodash/uuid/axios）与
@@ -32,12 +31,7 @@ export interface PackInfoOptions {
     name?: unknown;
     /** 描述（manifest 的 description 缺失时由此补）。 */
     description?: unknown;
-    /**
-     * 版本。
-     * - 用于 PACKINFO 的 version 行兜底；
-     * - 也是 CHANGELOG 简述的定位依据：manifest.version 不是语义化版本时，
-     *   由它指定去 CHANGELOG 里找哪个条目。
-     */
+    /** 版本（manifest 的 version 缺失时由此补；一般不需要）。 */
     version?: unknown;
 }
 
@@ -117,14 +111,10 @@ function yamlScalar(value: string): string {
 export function renderPackInfo(
     manifest: Record<string, unknown>,
     opts: PackInfoOptions,
-    archivePaths: Iterable<string>,
-    pkgJson?: Record<string, unknown> | null,
-    changelogDescription?: string | null
+    archivePaths: Iterable<string>
 ): string | null {
     if (opts === undefined || opts === null) return null;
     if (opts.enable !== true) return null;
-
-    const pkg: Record<string, unknown> = (pkgJson && typeof pkgJson === 'object') ? pkgJson : {};
 
     const lines: string[] = [];
 
@@ -144,7 +134,7 @@ export function renderPackInfo(
     const version = String(opts.version || '') || String(manifest.version || '');
     if (version) lines.push('version: ' + yamlScalar(version));
 
-    // author：参数 > manifest.author（数组或字符串）> package.json.author
+    // author：参数 > manifest.author（数组或字符串）
     let author = String(opts.author || '');
     if (!author) {
         const rawAuthor = manifest.author;
@@ -154,26 +144,11 @@ export function renderPackInfo(
             author = rawAuthor;
         }
     }
-    if (!author) {
-        const pa = pkg.author;
-        if (typeof pa === 'string' && pa.trim()) {
-            // 形如 "Name <mail> (url)"：取 Name
-            author = pa.replace(/<[^>]*>/g, '').replace(/\([^)]*\)/g, '').trim();
-        } else if (pa && typeof pa === 'object' && (pa as { name?: unknown }).name) {
-            author = String((pa as { name?: unknown }).name).trim();
-        }
-    }
     if (author) lines.push('author: ' + yamlScalar(author));
 
-    // license：参数 > manifest.license > package.json.license
-    // （项目常把许可证只写在 package.json 里，这里必须认，否则自家项目 PACKINFO 反而缺 license）
-    const license = String(opts.license || '') || String(manifest.license || '') || String(pkg.license || '');
+    // license：参数 > manifest.license
+    const license = String(opts.license || '') || String(manifest.license || '');
     if (license) lines.push('license: ' + yamlScalar(license));
-
-    // CHANGELOG：本次 build 传入的版本更新简述（没有就不写这一行）
-    const clogDesc = String(changelogDescription === undefined || changelogDescription === null
-        ? '' : changelogDescription).trim();
-    if (clogDesc) lines.push('CHANGELOG: ' + yamlScalar(clogDesc));
 
     // dependencies：自动
     const deps = collectDependenciesFromArchive(archivePaths);

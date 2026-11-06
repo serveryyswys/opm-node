@@ -218,8 +218,7 @@ async function main(argv: string[]): Promise<number> {
             outName: flags.get('out') !== undefined ? flags.get('out') : (typeof config.out_name === 'string' ? config.out_name : undefined),
             outDir: flags.get('out-dir') !== undefined ? flags.get('out-dir') : (typeof config.out_dir === 'string' ? config.out_dir : undefined),
             extraFiles: Array.isArray(config.extra_files) ? config.extra_files as string[] : [],
-            packinfo: (config.PACKINFO !== undefined ? config.PACKINFO : config.packinfo) as never,
-            useChangelog: (config.USECHANGELOG !== undefined ? config.USECHANGELOG : config.useChangelog) as never
+            packinfo: (config.PACKINFO !== undefined ? config.PACKINFO : config.packinfo) as never
         });
 
         if (!report.ok || report.toolpkgPath === undefined) {
@@ -234,11 +233,6 @@ async function main(argv: string[]): Promise<number> {
         }
         const count = report.fileCount === undefined ? 0 : report.fileCount;
         console.log(style.green(style.bold('Packed')) + ' ' + count + ' files' + size + style.gray(' -> ') + style.cyan(report.toolpkgPath));
-        // build 的 message 里可能带 ", note: ..."（例如 PACKINFO 因版本号不是语义化版本而跳过 CHANGELOG 简述）
-        const noteAt = report.message.lastIndexOf(', note: ');
-        if (noteAt >= 0) {
-            console.log('  ' + noteLabel() + ' ' + report.message.slice(noteAt + ', note: '.length));
-        }
         return 0;
     }
 
@@ -257,8 +251,7 @@ async function main(argv: string[]): Promise<number> {
             outName: flags.get('out') !== undefined ? flags.get('out') : (typeof config.out_name === 'string' ? config.out_name : undefined),
             outDir: flags.get('out-dir') !== undefined ? flags.get('out-dir') : (typeof config.out_dir === 'string' ? config.out_dir : undefined),
             extraFiles: Array.isArray(config.extra_files) ? config.extra_files as string[] : [],
-            packinfo: (config.PACKINFO !== undefined ? config.PACKINFO : config.packinfo) as never,
-            useChangelog: (config.USECHANGELOG !== undefined ? config.USECHANGELOG : config.useChangelog) as never
+            packinfo: (config.PACKINFO !== undefined ? config.PACKINFO : config.packinfo) as never
         });
         if (!report.ok) {
             printFailure(report);
@@ -312,10 +305,6 @@ async function main(argv: string[]): Promise<number> {
         }
         const checked = report.fileCount === undefined ? 0 : report.fileCount;
         console.log(style.green(style.bold('Checked')) + ' ' + checked + ' files, nothing written');
-        const verifyNoteAt = report.message.lastIndexOf(', note: ');
-        if (verifyNoteAt >= 0) {
-            console.log('  ' + noteLabel() + ' ' + report.message.slice(verifyNoteAt + ', note: '.length));
-        }
         return 0;
     }
 

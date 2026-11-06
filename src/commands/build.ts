@@ -1,15 +1,15 @@
 /**
  * build 命令：把工程打成可直接烧录的 .toolpkg。
  *
- * 两种模式，判据与 OPM 一致 = 有没有 tsconfig.json，或 src/ 下有没有 .ts：
- *   ── TS 模式：有 tsconfig.json（或 src/ 下有 .ts/.tsx）
+ * 两种模式，唯一判据 = 项目根有没有 tsconfig.json：
+ *   ── TS 模式：有 tsconfig.json
  *      1. 用项目依赖里的 typescript 编译到 tsconfig 的 outDir（未声明则 .opm_build/）
  *      2. 从入口出发做可达性分析 + 裸名重写
  *      3. 注入 process/Buffer 全局
  *      4. 契约拦截
  *      5. 打包成 <项目根名>.toolpkg
  *
- *   ── JS 模式：既没有 tsconfig.json，src/ 下也没有 .ts
+ *   ── JS 模式：没有 tsconfig.json
  *      跳过编译，产物根 = 项目根（排除 node_modules、.opm_build、.opm_stage），
  *      其余流程与 TS 模式一致。
  *
@@ -33,7 +33,6 @@ import { scanGlobalRefsAst } from '../lib/globalscan';
 import { prepareGlobalShadow, cleanupGlobalShadow } from '../build/globalshadow';
 import { isExcluded as isExcludedShared, expandExtraEntry } from '../build/extrafiles';
 import { renderPackInfo, PackInfoOptions } from '../build/packinfo';
-import { CHANGELOG_CANDIDATES, normalizeChangelogVersion, readChangelogSummary } from '../build/changelog';
 import { readTextSafeAsync } from '../core/nodesafe';
 
 export interface BuildOptions {
@@ -49,7 +48,7 @@ export interface BuildOptions {
     stageDir?: string;
     /** 产物文件名（不含 .toolpkg），默认取项目根目录名 */
     outName?: string;
-    /** 产物落盘目录；默认 <项目根>/opmbuild，相对路径按项目根解析 */
+    /** 产物落盘目录（绝对路径），默认为项目根的上一级目录 */
     outDir?: string;
     /**
      * 额外强制打包的文件（相对项目根的路径，如 LICENSE、README.md）。
@@ -59,15 +58,9 @@ export interface BuildOptions {
     /**
      * PACKINFO：打包信息核对（写进归档根的 `PACKINFO`，YAML，供市场审核）。
      * 仅当 `enable === true` 时生成；否则不写该文件。
-     * license / author / name / description 用于补 manifest 缺失的字段；
-     * version 也是 CHANGELOG 简述的定位依据。
+     * license / author / name / description 用于补 manifest 缺失的字段。
      */
     packinfo?: PackInfoOptions;
-    /**
-     * USECHANGELOG：是否使用项目根的 CHANGELOG（读取 + 打进发行包）。
-     * 仅当 `enable === true` 时生效；否则既不打包也不给 PACKINFO 提供简述。
-     */
-    useChangelog?: { enable?: unknown };
 }
 
 export interface BuildReport {
@@ -135,32 +128,6 @@ function firstErrorLine(text: string): string {
 }
 
 
-
-/** 目录下（含子目录，depth 层）是否存在指定扩展名的文件。用于判断 TS 工程。 */
-async function hasFileWithExt(dir: string, exts: string[], depth: number): Promise<boolean> {
-    if (depth < 0) return false;
-    let listing: any;
-    try {
-        listing = await listDir(dir);
-    } catch (e) {
-        return false;
-    }
-    const entries = (listing && (listing.files || listing.entries || listing.children)) || [];
-    for (const it of entries) {
-        const name = it.name || it.fileName || '';
-        if (!name) continue;
-        const isDir = it.isDirectory === true || it.type === 'directory' || it.directory === true;
-        if (isDir) {
-            if (await hasFileWithExt(join(dir, name), exts, depth - 1)) return true;
-            continue;
-        }
-        const lower = name.toLowerCase();
-        for (const ext of exts) {
-            if (lower.endsWith(ext)) return true;
-        }
-    }
-    return false;
-}
 
 /** 递归收集指定目录下所有匹配扩展名的文件（相对 rootDir 的归档内路径） */
 async function listByExt(
@@ -284,10 +251,8 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     }
 
     // ---------- 3. 识别模式 ----------
-    // 与 OPM 一致：有 tsconfig.json，或 src/ 下有 .ts/.tsx（最多下探 6 层）。
     const hasTsconfig = await exists(join(projectDir, 'tsconfig.json'));
-    const hasTsSrc = await hasFileWithExt(join(projectDir, 'src'), ['.ts', '.tsx'], 6);
-    const mode: 'ts' | 'js' = (hasTsconfig || hasTsSrc) ? 'ts' : 'js';
+    const mode: 'ts' | 'js' = hasTsconfig ? 'ts' : 'js';
 
     // ---------- 4. 编译（仅 TS 模式）----------
     const outDirRel = opts.outDirRel || '.opm_build';
@@ -469,85 +434,34 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         }
     }
 
-    // ---------- 7.5 CHANGELOG（由 USECHANGELOG.enable 控制：读 + 进包）----------
-    // CHANGELOG 本身由别的工具生成；这里只负责（在开启时）把它带进发行包。
-    let changelogPacked = '';
-    const useChangelog = !!(opts.useChangelog && opts.useChangelog.enable === true);
-    if (useChangelog) {
-        for (const candidate of CHANGELOG_CANDIDATES) {
-            let text: string | null = null;
-            try {
-                text = await readText(join(projectDir, candidate));
-            } catch (e) { text = null; }
-            if (text !== null && text.trim()) {
-                files.set(candidate, { text: text, kind: 'extra' });
-                changelogPacked = candidate;
-                break;  // 只带一个（优先无扩展名）
-            }
-        }
-    }
-
     // ---------- 7.6 PACKINFO（可选：市场审核信息核对）----------
     // 仅当 opts.packinfo.enable === true 时生成，写进归档根的 `PACKINFO`（YAML，无扩展名）。
     // 不列举 extra_files；dependencies 由归档里实际收进的 node_modules 包自动推导。
-    let packinfoChangelogWarning = '';
     let packinfoAdded = false;
     if (opts.packinfo && opts.packinfo.enable === true) {
-        // package.json 作为 license / author 的兜底来源
-        let pkgJson: Record<string, unknown> | null = null;
-        try {
-            const pkgText = await readText(join(projectDir, 'package.json'));
-            if (pkgText) {
-                const parsed = JSON.parse(pkgText);
-                if (parsed && typeof parsed === 'object') pkgJson = parsed as Record<string, unknown>;
-            }
-        } catch (e) { /* 没有或解析失败就不兜底 */ }
-
-        // CHANGELOG 简述：从项目根 CHANGELOG / CHANGELOG.md 里按版本号取正文段。
-        // 前提：USECHANGELOG.enable === true（未开启则不读，也不写该键）。
-        // 版本定位：PACKINFO.version > manifest.version（两者都须是语义化版本或 unreleased）
-        let changelogSummary = '';
-        let changelogWarning = '';
-        try {
-            if (useChangelog) {
-                const rawVersion = String(opts.packinfo.version || '') || String(manifest.version || '');
-                let locateVersion = '';
-                if (rawVersion) {
-                    try {
-                        locateVersion = normalizeChangelogVersion(rawVersion);
-                    } catch (e) {
-                        changelogWarning =
-                            'PACKINFO: manifest.version (' + rawVersion + ') is not a semantic version, ' +
-                            'so the CHANGELOG summary was skipped. Set PACKINFO.version to the version to read.';
-                    }
-                }
-                if (locateVersion) {
-                    for (const candidate of CHANGELOG_CANDIDATES) {
-                        let clogText: string | null = null;
-                        try {
-                            clogText = await readText(join(projectDir, candidate));
-                        } catch (e) { clogText = null; }
-                        if (clogText && clogText.trim()) {
-                            changelogSummary = readChangelogSummary(clogText, locateVersion);
-                            break;
-                        }
-                    }
-                }
-            }
-        } catch (e) { /* 读取失败就不写 CHANGELOG 键 */ }
-
+        // license / author 以 package.json 为准（manifest 里不一定写）
+        const pkgJsonPath = join(projectDir, 'package.json');
+        let pkgLicense: string | undefined;
+        let pkgAuthor: string | undefined;
+        if (existsSync(pkgJsonPath)) {
+            try {
+                const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+                if (pkgJson && typeof pkgJson.license === 'string') pkgLicense = pkgJson.license;
+                if (pkgJson && typeof pkgJson.author === 'string') pkgAuthor = pkgJson.author;
+            } catch { /* package.json 坏了就按 manifest */ }
+        }
+        const packinfoOpts = Object.assign({}, opts.packinfo);
+        if (packinfoOpts.license === undefined && pkgLicense !== undefined) packinfoOpts.license = pkgLicense;
+        if (packinfoOpts.author === undefined && pkgAuthor !== undefined) packinfoOpts.author = pkgAuthor;
         const packinfoText = renderPackInfo(
             manifest as Record<string, unknown>,
-            opts.packinfo,
-            files.keys(),
-            pkgJson,
-            changelogSummary
+            packinfoOpts,
+            files.keys()
         );
         if (packinfoText !== null) {
             files.set('PACKINFO', { text: packinfoText, kind: 'extra' });
             packinfoAdded = true;
         }
-        if (changelogWarning) packinfoChangelogWarning = changelogWarning;
     }
 
     // ---------- 8. 注入全局 prelude 到入口（按需；无需要则不注入任何东西）----------
@@ -610,9 +524,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         message: 'build succeeded (' + mode + ' mode): ' + pack.message + (shadowMsg ? ', ' + shadowMsg : '') +
                  (extraAdded.length ? ', extra files +' + extraAdded.length : '') +
                  (extraMissing.length ? ', extra files missing ' + extraMissing.length : '') +
-                 (changelogPacked ? ', CHANGELOG ' + changelogPacked : '') +
-                 (packinfoAdded ? ', PACKINFO' : '') +
-                 (packinfoChangelogWarning ? ', note: ' + packinfoChangelogWarning : ''),
+                 (packinfoAdded ? ', PACKINFO' : ''),
         toolpkgPath: pack.toolpkgPath,
         fileCount: pack.fileCount,
         bareNames: reached.bareNames,
