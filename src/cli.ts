@@ -20,7 +20,7 @@ import { runBuild, BuildReport } from './commands/build';
 import { simulateRegistration, simulateSubpackageMeta } from './commands/simulate';
 import { auditDependencies, installDependencies } from './lib/dependencies';
 import { describeVersions } from './lib/version';
-import { initProject, defaultInitValues, validateInitValues } from './lib/init';
+import { initProject, defaultInitValues, validateInitValues, parseManifestExtras } from './lib/init';
 import type { InitValues } from './lib/init';
 import { promptInitValues } from './lib/init-prompt';
 import { runInitTui } from './lib/init-tui';
@@ -43,13 +43,19 @@ function usage(): string {
     const cmd = (text: string): string => '  ' + style.cyan(text);
     const body = [
         style.bold('Usage'),
-        cmd('opm init [dir] [--tui] [--name <pkg>] [--id <toolpkg-id>] [--display-name <name>] [--author <name>]'),
+        cmd('opm init [dir] [--tui] [--name <pkg>] [--id <toolpkg-id>] [--display-name <name>]'),
+        '             [--description <text>] [--version <semver>] [--api-version <1.0.0|1.0.1>]',
+        '             [--author <name>] [--logo <resource-key>] [--manifest-fields <json-file>]',
         '             [--no-input] [--no-install] [--overwrite]',
         '      Copy the built-in hello template into the project and replace its package',
-        '      name, toolpkg id, display name and author. Asks for those values in a',
-        '      terminal; --tui opens a full-screen form, --no-input uses the defaults.',
-        '      Also adds scripts.build and dependencies, and installs them unless',
-        '      --no-install.',
+        '      name, toolpkg id, display name and author. description, version, api',
+        '      version, logo and extra manifest fields (resources, subpackages,',
+        '      wasm_modules, workflow_templates, workspace_templates, requires,',
+        '      public_api) can be set too. Asks for these values in a terminal; --tui',
+        '      opens a full-screen form, --no-input uses the defaults. The extra fields',
+        '      are edited as JSON in the prompts; --manifest-fields reads that JSON',
+        '      object from a file (path relative to the current directory). Also adds',
+        '      scripts.build and dependencies, and installs them unless --no-install.',
         '',
         cmd('opm build [dir] [--out <name>] [--out-dir <dir>] [--tsc <path>] [--skip-compile] [--no-install]'),
         '      Collect reachable modules, rewrite bare specifiers, reject unsupported',
@@ -79,7 +85,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     const flags = new Map<string, string>();
     // 只有这些 flag 吃后面的一个 token；其余（--tui/--no-input/--overwrite 等）是开关，
     // 不能把紧跟的位置参数（例如 `opm init --tui mydir` 的 mydir）当成它们的值。
-    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'author']);
+    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'logo', 'manifest-fields']);
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg.startsWith('--')) {
@@ -185,21 +191,45 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'init') {
         const projectDir = resolve(positional[0] === undefined ? process.cwd() : positional[0]);
         const defaults = defaultInitValues(projectDir);
-        const valueFlags: Array<[string, keyof InitValues]> = [
+        type ScalarInitKey = Exclude<keyof InitValues, 'manifestExtras'>;
+        const valueFlags: Array<[string, ScalarInitKey]> = [
             ['name', 'packageName'],
             ['id', 'toolpkgId'],
             ['display-name', 'displayName'],
-            ['author', 'author']
+            ['author', 'author'],
+            ['description', 'description'],
+            ['version', 'version'],
+            ['api-version', 'apiVersion'],
+            ['logo', 'logo']
         ];
         const given: InitValues = {
-            packageName: defaults.packageName,
-            toolpkgId: defaults.toolpkgId,
-            displayName: defaults.displayName,
-            author: defaults.author
+            ...defaults,
+            manifestExtras: { ...defaults.manifestExtras }
         };
         for (const pair of valueFlags) {
             const value = flags.get(pair[0]);
             if (value !== undefined) given[pair[1]] = value;
+        }
+        const manifestFieldsPath = flags.get('manifest-fields');
+        if (manifestFieldsPath !== undefined) {
+            if (manifestFieldsPath.trim() === '') {
+                console.error(errorLabel() + ' --manifest-fields requires a path to a JSON file');
+                return 1;
+            }
+            let fieldsText: string;
+            try {
+                fieldsText = readFileSync(resolve(process.cwd(), manifestFieldsPath), 'utf8');
+            } catch (e) {
+                console.error(errorLabel() + ' cannot read --manifest-fields: ' + (e instanceof Error ? e.message : String(e)));
+                return 1;
+            }
+            const parsedFields = parseManifestExtras(fieldsText);
+            if (!parsedFields.ok) {
+                console.error(errorLabel() + ' invalid --manifest-fields');
+                console.error(indent(parsedFields.error, '  '));
+                return 1;
+            }
+            given.manifestExtras = parsedFields.value;
         }
         const wantsTui = flags.has('tui');
         const noInput = flags.has('no-input') || flags.has('yes');
@@ -245,7 +275,12 @@ async function main(argv: string[]): Promise<number> {
             packageName: values.packageName,
             toolpkgId: values.toolpkgId,
             displayName: values.displayName,
-            author: values.author
+            author: values.author,
+            description: values.description,
+            version: values.version,
+            apiVersion: values.apiVersion,
+            logo: values.logo,
+            manifestExtras: values.manifestExtras
         });
 
         for (const item of result.created) {

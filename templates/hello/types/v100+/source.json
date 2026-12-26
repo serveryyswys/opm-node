@@ -1,7 +1,13 @@
 {
-  "repository": "assistance",
+  "repository": "AAswordman/Operit",
   "directory": "examples/types",
-  "commit": "8c5e4e510dd34f92cb246a09e65351f208edf178",
+  "commit": "5311d673a40ab013bec183b727b4ce69e79427b3",
+  "fetchedAt": "2026-12-27",
+  "license": {
+    "path": "LICENSE",
+    "commit": "5311d673a40ab013bec183b727b4ce69e79427b3",
+    "spdx": "LicenseRef-MITNC-1.0"
+  },
   "files": {
     "android.d.ts": "5cd03a883c4b9c34d7c9331719fbf30c46b86705143424c77d1ee30664a7ee11",
     "chat.d.ts": "21e8fc41886e35af9887e6f8bc4b9ca5b1dad8e74f68805e8ac57360c2337bd3",
@@ -19,7 +25,7 @@
     "network.d.ts": "1d9eac07b984719eb9a868fd412838bbaedcd5b5085b82ec45d81659af009bf3",
     "okhttp.d.ts": "b4c68ab60b2b3c38deeb634fc7370a5d7ea68c029b158f7c6d5b2caab4cf6d90",
     "pako.d.ts": "f357d139ab32001c0465bc16820e6067b015ff52373e5e0f2c71a53d1463ae26",
-    "quickjs-runtime.d.ts": "5a72f03f78a91e6ddbbedde93d37ce415de86d163c7dc32618138db4e430f98c",
+    "quickjs-runtime.d.ts": "591ceb566260941350434e256fd294b1b1f71de23450d7a6b1a39d19fb436977",
     "results.d.ts": "32295d4b2e6f6d1e80be60d7a093532ab505d10ea64c264031c9b03f4c3c17f0",
     "software_settings.d.ts": "c1a4839a9058d7b900c6519ace8fc581e5faf7706210e2614172d170e5dfc030",
     "system.d.ts": "8f31a99d8f93c3826103b15aee57283dde18aeec88ae888dc5575f9638a04132",
@@ -28,10 +34,5 @@
     "toolpkg.d.ts": "7f080265b68a26239866d1b53d9746143a9e555c5dc9421efcade298dfd595fa",
     "ui.d.ts": "dd2f593e01a572fada58a2d8b265445f36f8791e699c3b347db03b03594cf790",
     "workflow.d.ts": "d5cd97ea1f8a803fd4f4f6b9188c6ae4265c1b520fde624e884c0e3e013fe5c0"
-  },
-  "localExtensions": {
-    "quickjs-runtime.d.ts": [
-      "Declare global as an alias of globalThis supplied by the shared engine bootstrap."
-    ]
   }
 }

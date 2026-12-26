@@ -10,7 +10,18 @@
 import { emitKeypressEvents } from 'node:readline';
 import type { Key } from 'node:readline';
 import type { InitValues } from './init';
-import { validatePackageName, validateToolpkgId, validateDisplayName, validateAuthor, validateInitValues } from './init';
+import {
+    validatePackageName,
+    validateToolpkgId,
+    validateDisplayName,
+    validateAuthor,
+    validateDescription,
+    validateVersion,
+    validateApiVersion,
+    validateLogo,
+    validateInitValues,
+    parseManifestExtras
+} from './init';
 
 const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
@@ -19,8 +30,10 @@ const CYAN = '\x1b[36m';
 const RED = '\x1b[31m';
 const INVERSE = '\x1b[7m';
 
+type TuiKey = Exclude<keyof InitValues, 'manifestExtras'> | 'manifestExtras';
+
 interface TuiField {
-    key: keyof InitValues;
+    key: TuiKey;
     label: string;
     hint: string;
     validate: (value: string) => string | null;
@@ -30,7 +43,12 @@ const FIELDS: TuiField[] = [
     { key: 'packageName', label: 'Package name', hint: 'npm package name: lowercase letters, digits, ".", "_" or "-"', validate: validatePackageName },
     { key: 'toolpkgId', label: 'ToolPkg id', hint: 'reverse-domain id, for example com.example.my_plugin', validate: validateToolpkgId },
     { key: 'displayName', label: 'Display name', hint: 'name shown in Operit; single line', validate: validateDisplayName },
-    { key: 'author', label: 'Author', hint: 'optional; press Enter to leave empty', validate: validateAuthor }
+    { key: 'author', label: 'Author', hint: 'optional; press Enter to leave empty', validate: validateAuthor },
+    { key: 'description', label: 'Description', hint: 'shown in the package list; optional, single line', validate: validateDescription },
+    { key: 'version', label: 'Version', hint: 'semantic version of this plugin, for example 0.1.0', validate: validateVersion },
+    { key: 'apiVersion', label: 'API version', hint: 'ToolPkg API version: 1.0.0 or 1.0.1 (Operit1 v100+ types)', validate: validateApiVersion },
+    { key: 'logo', label: 'Logo resource key', hint: 'optional; must match resources[].key in the extra fields below', validate: validateLogo },
+    { key: 'manifestExtras', label: 'Extra manifest fields', hint: 'JSON object for resources, subpackages, wasm_modules, workflow_templates, workspace_templates, requires, public_api; {} when unused', validate: function () { return null; } }
 ];
 
 export async function runInitTui(
@@ -46,13 +64,34 @@ export async function runInitTui(
         packageName: defaults.packageName,
         toolpkgId: defaults.toolpkgId,
         displayName: defaults.displayName,
-        author: defaults.author
+        author: defaults.author,
+        description: defaults.description,
+        version: defaults.version,
+        apiVersion: defaults.apiVersion,
+        logo: defaults.logo,
+        manifestExtras: defaults.manifestExtras
     };
-    const cursors: Record<keyof InitValues, number> = {
-        packageName: values.packageName.length,
-        toolpkgId: values.toolpkgId.length,
-        displayName: values.displayName.length,
-        author: values.author.length
+    const texts: Record<TuiKey, string> = {
+        packageName: values.packageName,
+        toolpkgId: values.toolpkgId,
+        displayName: values.displayName,
+        author: values.author,
+        description: values.description,
+        version: values.version,
+        apiVersion: values.apiVersion,
+        logo: values.logo,
+        manifestExtras: JSON.stringify(defaults.manifestExtras)
+    };
+    const cursors: Record<TuiKey, number> = {
+        packageName: texts.packageName.length,
+        toolpkgId: texts.toolpkgId.length,
+        displayName: texts.displayName.length,
+        author: texts.author.length,
+        description: texts.description.length,
+        version: texts.version.length,
+        apiVersion: texts.apiVersion.length,
+        logo: texts.logo.length,
+        manifestExtras: texts.manifestExtras.length
     };
     let active = 0;
     let error = '';
@@ -92,7 +131,7 @@ export async function runInitTui(
             lines.push(DIM + 'Names replace the matching words in the template. Enter creates the project.' + RESET);
             lines.push('');
             FIELDS.forEach(function (field, index) {
-                const value = values[field.key];
+                const value = texts[field.key];
                 const editing = index === active;
                 const cursor = Math.max(0, Math.min(cursors[field.key], value.length));
                 const shown = editing
@@ -127,12 +166,18 @@ export async function runInitTui(
                 return;
             }
             if (key.name === 'return' || key.name === 'enter') {
+                const parsedExtras = parseManifestExtras(texts.manifestExtras);
+                if (parsedExtras.ok) values.manifestExtras = parsedExtras.value;
                 const errors = validateInitValues(values);
-                if (errors.length > 0) {
-                    error = errors[0];
+                if (errors.length > 0 || !parsedExtras.ok) {
+                    error = !parsedExtras.ok ? parsedExtras.error : errors[0];
+                    let bad = -1;
                     for (let i = 0; i < FIELDS.length; i += 1) {
-                        if (FIELDS[i].validate(values[FIELDS[i].key]) !== null) { active = i; break; }
+                        if (FIELDS[i].validate(texts[FIELDS[i].key]) !== null) { bad = i; break; }
                     }
+                    if (!parsedExtras.ok) bad = FIELDS.length - 1;
+                    else if (bad < 0) bad = FIELDS.findIndex(function (field) { return field.key === 'logo'; });
+                    if (bad >= 0) active = bad;
                     render();
                     return;
                 }
@@ -140,13 +185,18 @@ export async function runInitTui(
                     packageName: values.packageName,
                     toolpkgId: values.toolpkgId,
                     displayName: values.displayName,
-                    author: values.author
+                    author: values.author,
+                    description: values.description,
+                    version: values.version,
+                    apiVersion: values.apiVersion,
+                    logo: values.logo,
+                    manifestExtras: values.manifestExtras
                 });
                 return;
             }
 
             const field = FIELDS[active];
-            let value = values[field.key];
+            let value = texts[field.key];
             let cursor = cursors[field.key];
             if (key.name === 'left') { cursor = Math.max(0, cursor - 1); }
             else if (key.name === 'right') { cursor = Math.min(value.length, cursor + 1); }
@@ -164,7 +214,8 @@ export async function runInitTui(
                     error = '';
                 }
             }
-            values[field.key] = value;
+            texts[field.key] = value;
+            if (field.key !== 'manifestExtras') values[field.key] = value;
             cursors[field.key] = cursor;
             render();
         }

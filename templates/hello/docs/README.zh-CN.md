@@ -30,7 +30,7 @@
 manifest.json        清单（schema_version 1，api_version 1.0.0，main 为 dist/main.js）
 src/main.ts          main 脚本源码：注册 UI 路由、两个导航入口、两个 hook
 src/ui/hello.ui.ts   compose_dsl 页面源码（export default Screen）
-types/v100/          vendored 的 Operit ToolPkg v1 手写 TypeScript 类型声明
+types/v100+/         vendored 的 Operit 1 ToolPkg API 1.0.x 手写 TypeScript 类型声明
 tsconfig.json        tsc 配置：src -> dist，ES2020，CommonJS（node16 解析），strict
 dist/                tsc 输出，构建生成，被 git 忽略
 opmbuild/operit-plugin-example.toolpkg   构建产物，由 npm run build 生成
@@ -81,7 +81,7 @@ npm run verify      # opm verify，只做检查，不写文件
 - `getLang()` 返回当前语言代码（如 `zh`、`zh-CN`、`en`），页面文字据此切换中文/英文。
 - 换自己的包：改 `manifest.json` 的 `toolpkg_id`，同时改 `src/main.ts` 里的 `TOOLPKG_ID`（它拼出 `HELLO_ROUTE`）。
 - 只使用 1.0.0 已有的注册 API；带 `@since 1.0.1` 的 API（如 `registerChatRuntimeHook`）没有用，因为 Operit 1 的 1.0.0 没有它们。
-- `types/v100/` 复制自 Operit 2 的 `plugins/types/v100`：1.0.0 和 1.0.1 共用的 ToolPkg v1 手写契约。`types/v100/source.json` 记录了上游 commit（`8c5e4e510dd34f92cb246a09e65351f208edf178`），`types/v100/LICENSE` 是上游的 LGPL-3.0 许可。源码用 `import type` 引用类型，`tsc` 会把它擦除，所以类型声明不会进入构建出的工具包。
+- `types/v100+/` 是 Operit 1 上游 `AAswordman/Operit` 的 `examples/types` 在 commit `5311d673a40ab013bec183b727b4ce69e79427b3`（2026-12-27 同步）的逐字节快照。Operit 1 的 1.0.0 与 1.0.1 共用这一份手写声明树（新增 API 用 `@since` 标注），所以目录叫 `v100+`；它不是 Operit 2 的 `plugins/types/v100` 兼容声明。`types/v100+/source.json` 记录了 commit 与 25 个文件的 SHA-256，`types/v100+/LICENSE` 是同一 commit 的仓库许可（`LicenseRef-MITNC-1.0`）。源码用 `import type` 引用类型，`tsc` 会把它擦除，所以类型声明不会进入构建出的工具包。
 - `tsconfig.json` 使用 `module: "node16"` 和 `moduleResolution: "node16"`：TypeScript 7 移除了旧的 `node`/`node10` 解析。工程没有 `"type": "module"`，所以输出是 CommonJS，正是 Operit 模块加载器需要的格式。
 
 ## 注释约定

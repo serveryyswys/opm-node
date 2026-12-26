@@ -46,7 +46,7 @@
  * lifecycle hook; strings follow getLang() and switch between Chinese and English.
  */
 
-import type { ComposeDslContext, ComposeNode } from "../../types/v100/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../types/v100+/compose-dsl";
 
 const STEP_INTERVAL_MS = 250;
 

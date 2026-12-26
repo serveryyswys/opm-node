@@ -23,19 +23,42 @@ opm init --tui                # 全屏 TUI 表单：方向键/Tab 切换，Enter
 opm init --no-input           # 不提问，用默认值（--yes 等价）
 opm init --no-install         # 只写文件，不跑 npm install
 opm init --name my-plugin --id com.example.my_plugin --display-name "My Plugin" --author "Alice"
+opm init --description "My plugin" --version 0.2.0 --api-version 1.0.1 --logo icon
+opm init --manifest-fields extra-manifest.json
 opm init --overwrite          # 用模板覆盖已存在的文件和 package.json
 opm init --verbose            # 打印模板与替换值等 notes
 ```
 
 `opm init` 从内置的 hello 示例模板生成一个可构建的 TypeScript ToolPkg 工程（`templates/hello`，随 npm 包一起发布）：
-写入 `manifest.json`、`src/main.ts`、`src/ui/hello.ui.ts`、`tsconfig.json`、`types/v100` 类型、`README.md` 等。
+写入 `manifest.json`、`src/main.ts`、`src/ui/hello.ui.ts`、`tsconfig.json`、`types/v100+` 类型（同步自 Operit 1 的 `examples/types`）、`README.md` 等。
 复制时替换：`com.serveryyswys.hello_toolpkg` → toolpkg_id，`operit-plugin-example` → 包名，
 模板里的显示名 → 显示名。`manifest.json` / `package.json` 用 JSON 解析后改字段；TS 源码只对字符串字面量里的显示名转义。
 
-默认交互式：在终端里依次询问包名、toolpkg_id、显示名、作者（回车接受方括号里的默认值）。
-`--tui` 打开全屏表单；非 TTY（管道/CI）自动用默认值并给出提示。
-`--name` / `--id` / `--display-name` / `--author` 预填这些值；`--no-input` / `--yes` 跳过提问。
-默认值优先取已有 `package.json` / `manifest.json` 的合法值，否则取目录名（toolpkg_id 为 `com.example.<包名>`）。
+默认交互式：在终端里依次询问包名、toolpkg_id、显示名、作者、description、version、api_version、logo，
+最后问其余 manifest 字段的 JSON（回车接受方括号里的默认值）。`--tui` 打开全屏表单；
+非 TTY（管道/CI）自动用默认值并给出提示。`--no-input` / `--yes` 跳过提问。
+
+init 可写的 manifest 字段（`schema_version` 固定为 1，`main` 固定为模板的 `dist/main.js`）：
+
+| 命令行 | manifest 字段 | 说明 |
+| --- | --- | --- |
+| `--name <pkg>` | 写进 `package.json` 的 `name` | 同时决定 `scripts.build` 是否带 `--out` |
+| `--id <toolpkg-id>` | `toolpkg_id` | 必填；字母、数字、`_`、`.`、`-` |
+| `--display-name <name>` | `display_name` | 写入 `zh` / `en` / `default` |
+| `--author <name>` | `author` | 留空则 manifest 不写 author |
+| `--description <text>` | `description` | 写入 `zh` / `en` / `default`，同时写进 `package.json`；留空则不写 |
+| `--version <semver>` | `version` | 同时写进 `package.json`；默认取模板的 0.1.0 |
+| `--api-version <1.0.0\|1.0.1>` | `api_version` | 模板只支持 ToolPkg API 1.0.0 或 1.0.1 |
+| `--logo <resource-key>` | `logo` | 可选；必须匹配 `resources[].key`（大小写不敏感），否则校验失败 |
+| `--manifest-fields <file>` | 其余顶层字段 | JSON 对象文件，路径相对当前目录；交互模式下也可以直接编辑这段 JSON |
+
+`--manifest-fields` 接受的键：`subpackages`、`resources`、`wasm_modules`、`workflow_templates`、
+`workspace_templates`、`requires`、`public_api`（后两项在 manifest 顶层；`public_api` 是字符串，
+其余是数组）。它们会原样写进 `manifest.json`，其他顶层键会被拒绝。
+`resources` 的 `path` 指向的文件仍要在构建前放进工程，构建时 opm 会按 manifest 收集资源。
+
+默认值优先取已有 `package.json` / `manifest.json` 的合法值，否则取目录名（toolpkg_id 为 `com.example.<包名>`），
+其余字段取模板的值。
 
 已有文件默认保留，只补缺失的；已有 `package.json` 只补缺失的 scripts 与 devDependencies
 （`@serveryyswys/opm`、`@serveryyswys/node.operit`、`typescript`）。`--overwrite` 才用模板覆盖。

@@ -24,7 +24,17 @@ export interface InitValues {
     packageName: string;
     toolpkgId: string;
     displayName: string;
+    /** manifest.description 的单一文本（写入 zh/en/default 三个键） */
+    description: string;
+    /** manifest.version 与 package.json 的 version */
+    version: string;
     author: string;
+    /** 模板只支持 ToolPkg API 1.0.0 / 1.0.1（v100+ 类型） */
+    apiVersion: string;
+    /** resources[].key；留空表示不写 manifest.logo */
+    logo: string;
+    /** 其余 manifest 顶层字段（subpackages/resources/wasm_modules/workflow_templates/workspace_templates/requires/public_api） */
+    manifestExtras: Record<string, unknown>;
 }
 
 export interface InitOptions {
@@ -33,11 +43,16 @@ export interface InitOptions {
     install?: boolean;
     /** 用模板覆盖已存在的文件，并覆盖 package.json 的脚本/依赖字段（默认 false） */
     overwrite?: boolean;
-    /** 以下四项不传时取 defaultInitValues() 的默认值 */
+    /** 以下字段不传时取 defaultInitValues() 的默认值 */
     packageName?: string;
     toolpkgId?: string;
     displayName?: string;
+    description?: string;
+    version?: string;
     author?: string;
+    apiVersion?: string;
+    logo?: string;
+    manifestExtras?: Record<string, unknown>;
 }
 
 export interface InitResult {
@@ -94,16 +109,101 @@ export function validateAuthor(value: string): string | null {
     return null;
 }
 
+export function validateDescription(value: string): string | null {
+    if (/[\r\n]/.test(value)) return 'description must be a single line';
+    return null;
+}
+
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+export function validateVersion(value: string): string | null {
+    if (!SEMVER.test(value)) return 'version must be a semantic version such as 0.1.0';
+    return null;
+}
+
+export function validateApiVersion(value: string): string | null {
+    if (value !== '1.0.0' && value !== '1.0.1') return 'api version must be 1.0.0 or 1.0.1 for the hello template';
+    return null;
+}
+
+export function validateLogo(value: string): string | null {
+    if (/[\r\n]/.test(value)) return 'logo must be a single line';
+    return null;
+}
+
+/** manifest 中除 init 单独询问的标量字段外，允许通过 manifestExtras 覆盖的字段。 */
+export const MANIFEST_EXTRA_KEYS = ['subpackages', 'resources', 'wasm_modules', 'workflow_templates', 'workspace_templates', 'requires', 'public_api'] as const;
+
+export function validateManifestExtras(extras: Record<string, unknown>): string[] {
+    const errors: string[] = [];
+    if (extras === null || typeof extras !== 'object' || Array.isArray(extras)) {
+        return ['extra manifest fields must be a JSON object'];
+    }
+    for (const key of Object.keys(extras)) {
+        if ((MANIFEST_EXTRA_KEYS as readonly string[]).indexOf(key) < 0) {
+            errors.push('unsupported extra manifest field: ' + key + ' (supported: ' + MANIFEST_EXTRA_KEYS.join(', ') + ')');
+            continue;
+        }
+        if (key === 'public_api') {
+            if (typeof extras[key] !== 'string' || (extras[key] as string).trim() === '') {
+                errors.push('manifest field public_api must be a non-empty string');
+            }
+        } else if (!Array.isArray(extras[key])) {
+            errors.push('manifest field ' + key + ' must be an array');
+        }
+    }
+    return errors;
+}
+
+export type ParsedManifestExtras =
+    | { ok: true; value: Record<string, unknown> }
+    | { ok: false; error: string };
+
+/** 交互式 prompt/TUI 编辑的是 JSON 文本，提交前用它解析并校验。 */
+export function parseManifestExtras(text: string): ParsedManifestExtras {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(text);
+    } catch (e) {
+        return { ok: false, error: 'extra manifest fields are not valid JSON: ' + (e instanceof Error ? e.message : String(e)) };
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'extra manifest fields must be a JSON object' };
+    }
+    const errors = validateManifestExtras(parsed as Record<string, unknown>);
+    if (errors.length > 0) return { ok: false, error: errors[0] };
+    return { ok: true, value: parsed as Record<string, unknown> };
+}
+
 export function validateInitValues(values: InitValues): string[] {
     const errors: string[] = [];
     const checks = [
         validatePackageName(values.packageName),
         validateToolpkgId(values.toolpkgId),
         validateDisplayName(values.displayName),
-        validateAuthor(values.author)
+        validateDescription(values.description),
+        validateVersion(values.version),
+        validateAuthor(values.author),
+        validateApiVersion(values.apiVersion),
+        validateLogo(values.logo)
     ];
     for (const item of checks) {
         if (item !== null) errors.push(item);
+    }
+    const extrasErrors = validateManifestExtras(values.manifestExtras);
+    for (const item of extrasErrors) errors.push(item);
+    if (extrasErrors.length === 0 && values.logo.trim() !== '') {
+        const resources = values.manifestExtras.resources;
+        let found = false;
+        if (Array.isArray(resources)) {
+            for (const item of resources) {
+                if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+                    const key = (item as Record<string, unknown>).key;
+                    if (typeof key === 'string' && key.toLowerCase() === values.logo.trim().toLowerCase()) found = true;
+                }
+            }
+        }
+        if (!found) errors.push('logo must reference a resources[].key: ' + values.logo);
     }
     return errors;
 }
@@ -115,12 +215,10 @@ function sanitizePackageName(projectName: string): string {
     return name;
 }
 
-function existingDisplayName(manifest: Record<string, unknown> | null): string | null {
-    if (manifest === null) return null;
-    const display = manifest.display_name;
-    if (typeof display === 'string' && display.trim() !== '') return display;
-    if (display !== null && typeof display === 'object' && !Array.isArray(display)) {
-        const rec = display as Record<string, unknown>;
+function localizedText(value: unknown): string | null {
+    if (typeof value === 'string' && value.trim() !== '') return value;
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        const rec = value as Record<string, unknown>;
         for (const key of ['default', 'zh', 'en']) {
             const value = rec[key];
             if (typeof value === 'string' && value.trim() !== '') return value;
@@ -129,12 +227,26 @@ function existingDisplayName(manifest: Record<string, unknown> | null): string |
     return null;
 }
 
+function existingDisplayName(manifest: Record<string, unknown> | null): string | null {
+    return manifest === null ? null : localizedText(manifest.display_name);
+}
+
+function collectManifestExtras(manifest: Record<string, unknown> | null): Record<string, unknown> {
+    const extras: Record<string, unknown> = {};
+    if (manifest === null) return extras;
+    for (const key of MANIFEST_EXTRA_KEYS) {
+        if (manifest[key] !== undefined) extras[key] = manifest[key];
+    }
+    return extras;
+}
+
 /** 现有工程（manifest/package.json）的当前值优先，否则按目录名生成一套合法默认值。 */
 export function defaultInitValues(projectDir: string): InitValues {
     const abs = resolve(projectDir);
     const projectName = basename(abs) || 'operit-plugin';
     const existingPackage = readJson(join(abs, 'package.json'));
     const existingManifest = readJson(join(abs, 'manifest.json'));
+    const templateManifest = readJson(join(templateRoot(), 'manifest.json'));
 
     let packageName = sanitizePackageName(projectName);
     if (existingPackage !== null && typeof existingPackage.name === 'string' && validatePackageName(existingPackage.name) === null) {
@@ -153,7 +265,43 @@ export function defaultInitValues(projectDir: string): InitValues {
         if (typeof existingManifest.author === 'string') author = existingManifest.author;
         else if (Array.isArray(existingManifest.author) && typeof existingManifest.author[0] === 'string') author = existingManifest.author[0];
     }
-    return { packageName: packageName, toolpkgId: toolpkgId, displayName: displayName, author: author };
+
+    let description = existingManifest === null ? null : localizedText(existingManifest.description);
+    if (description === null && templateManifest !== null) description = localizedText(templateManifest.description);
+
+    let version = '0.1.0';
+    const versionCandidates = [
+        existingManifest === null ? undefined : existingManifest.version,
+        existingPackage === null ? undefined : existingPackage.version,
+        templateManifest === null ? undefined : templateManifest.version
+    ];
+    for (const candidate of versionCandidates) {
+        if (typeof candidate === 'string' && validateVersion(candidate) === null) { version = candidate; break; }
+    }
+
+    let apiVersion = '1.0.0';
+    const apiCandidates = [
+        existingManifest === null ? undefined : existingManifest.api_version,
+        templateManifest === null ? undefined : templateManifest.api_version
+    ];
+    for (const candidate of apiCandidates) {
+        if (typeof candidate === 'string' && validateApiVersion(candidate) === null) { apiVersion = candidate; break; }
+    }
+
+    let logo = '';
+    if (existingManifest !== null && typeof existingManifest.logo === 'string') logo = existingManifest.logo;
+
+    return {
+        packageName: packageName,
+        toolpkgId: toolpkgId,
+        displayName: displayName,
+        description: description === null ? '' : description,
+        version: version,
+        author: author,
+        apiVersion: apiVersion,
+        logo: logo,
+        manifestExtras: collectManifestExtras(existingManifest)
+    };
 }
 
 function templateRoot(): string {
@@ -220,14 +368,26 @@ function buildTemplateManifest(templateText: string, values: InitValues): string
     const manifest = JSON.parse(templateText) as Record<string, unknown>;
     manifest.toolpkg_id = values.toolpkgId;
     manifest.display_name = { zh: values.displayName, en: values.displayName, default: values.displayName };
+    if (values.description.trim() === '') delete manifest.description;
+    else manifest.description = { zh: values.description, en: values.description, default: values.description };
+    manifest.version = values.version;
+    manifest.api_version = values.apiVersion;
     if (values.author.trim() === '') delete manifest.author;
     else manifest.author = [values.author];
+    if (values.logo.trim() === '') delete manifest.logo;
+    else manifest.logo = values.logo;
+    for (const key of Object.keys(values.manifestExtras)) {
+        manifest[key] = values.manifestExtras[key];
+    }
     return JSON.stringify(manifest, null, 2) + '\n';
 }
 
 function buildTemplatePackageJson(templateText: string, values: InitValues, projectDir: string): string {
     const pkg = JSON.parse(templateText) as Record<string, unknown>;
     pkg.name = values.packageName;
+    pkg.version = values.version;
+    if (values.description.trim() === '') delete pkg.description;
+    else pkg.description = values.description;
     const scripts = pkg.scripts !== null && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
         ? pkg.scripts as Record<string, unknown> : {} as Record<string, unknown>;
     // opm 默认用目录名做产物名；npm 包名和目录名不同时用 --out 对齐 README 里的产物路径。
@@ -318,7 +478,12 @@ export function initProject(options: InitOptions): InitResult {
         packageName: options.packageName !== undefined ? options.packageName : defaults.packageName,
         toolpkgId: options.toolpkgId !== undefined ? options.toolpkgId : defaults.toolpkgId,
         displayName: options.displayName !== undefined ? options.displayName : defaults.displayName,
-        author: options.author !== undefined ? options.author : defaults.author
+        description: options.description !== undefined ? options.description : defaults.description,
+        version: options.version !== undefined ? options.version : defaults.version,
+        author: options.author !== undefined ? options.author : defaults.author,
+        apiVersion: options.apiVersion !== undefined ? options.apiVersion : defaults.apiVersion,
+        logo: options.logo !== undefined ? options.logo : defaults.logo,
+        manifestExtras: options.manifestExtras !== undefined ? options.manifestExtras : defaults.manifestExtras
     };
     const invalid = validateInitValues(values);
     if (invalid.length > 0) {

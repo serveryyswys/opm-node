@@ -380,7 +380,7 @@ async function run() {
     ok(initRes.ok, 'initProject 用内置模板生成工程', JSON.stringify(initRes.errors));
     equal(initRes.template, 'hello', 'init 记录模板名');
     ok(initRes.created.indexOf('manifest.json') >= 0 && initRes.created.indexOf('src/main.ts') >= 0, 'init 创建 manifest 与 TS 入口');
-    ok(initRes.created.indexOf('types/v100/toolpkg.d.ts') >= 0, 'init 复制 v100 类型');
+    ok(initRes.created.indexOf('types/v100+/toolpkg.d.ts') >= 0, 'init 复制 v100+ 类型');
     ok(initRes.created.indexOf('docs/README.zh-CN.md') >= 0, 'init 复制中英文 README');
     if (initRes.ok) {
         var im = JSON.parse(fs.readFileSync(path.join(initA, 'manifest.json'), 'utf8'));
@@ -446,7 +446,7 @@ async function run() {
     }
 
     // 18. init：非法值与 CLI 非 TTY 行为
-    var invalidErrors = lib.validateInitValues({ packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: 'a\nb' });
+    var invalidErrors = lib.validateInitValues({ packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: 'a\nb', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} });
     equal(invalidErrors.length, 4, 'validateInitValues 报告四个非法字段');
     var initD = path.join(TMP, 'init-invalid');
     var resD = lib.initProject({ projectDir: initD, install: false, packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: '' });
@@ -507,7 +507,7 @@ async function run() {
         });
     }
     var pair1 = makeTuiPair();
-    var defaults1 = { packageName: 'operit-plugin-example', toolpkgId: 'com.serveryyswys.hello_toolpkg', displayName: 'Hello ToolPkg', author: '' };
+    var defaults1 = { packageName: 'operit-plugin-example', toolpkgId: 'com.serveryyswys.hello_toolpkg', displayName: 'Hello ToolPkg', author: '', description: 'Hello description', version: '0.1.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
     var pending1 = tuiMod.runInitTui(defaults1, pair1.input, pair1.output);
     var bs = '\x7f';
     pair1.input.write(bs.repeat(defaults1.packageName.length) + 'demo-pkg' + '\t' + bs.repeat(defaults1.toolpkgId.length) + 'com.demo.x' + '\t' + bs.repeat(defaults1.displayName.length) + 'Demo TUI' + '\t' + 'Alice' + '\r');
@@ -524,7 +524,7 @@ async function run() {
     ok(pair1.text.indexOf('\x1b[?25h') >= 0, 'TUI 退出时恢复光标');
 
     var pair2 = makeTuiPair();
-    var pending2 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '' }, pair2.input, pair2.output);
+    var pending2 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair2.input, pair2.output);
     pair2.input.write('\x1b');
     var tuiRes2 = await withTimeout(pending2, 3000);
     equal(tuiRes2, null, 'TUI 按 Esc 取消');
@@ -532,7 +532,7 @@ async function run() {
     ok(pair2.text.indexOf('\x1b[?1049l') >= 0, 'TUI 取消后退出全屏');
 
     var pair3 = makeTuiPair();
-    var pending3 = tuiMod.runInitTui({ packageName: 'bad name', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '' }, pair3.input, pair3.output);
+    var pending3 = tuiMod.runInitTui({ packageName: 'bad name', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair3.input, pair3.output);
     pair3.input.write('\r');
     await new Promise(function (resolve) { setTimeout(resolve, 30); });
     ok(pair3.input.isRaw === true, 'TUI 校验失败时保持交互');
@@ -541,6 +541,59 @@ async function run() {
     ok(tuiRes3 !== null, 'TUI 修正校验错误后返回结果');
     if (tuiRes3 !== null) equal(tuiRes3.packageName, 'good-name', 'TUI 采用修正后的值');
     ok(pair3.text.indexOf('package name must start with') >= 0, 'TUI 显示校验错误原因');
+
+    // 20. init：description/version/api_version/logo 与 manifestExtras
+    var initE = path.join(TMP, 'init-fields');
+    var extrasE = { resources: [{ key: 'icon', path: 'assets/icon.svg', mime: 'image/svg+xml' }], subpackages: [{ id: 'extra', entry: 'dist/extra.js' }] };
+    var resE = lib.initProject({ projectDir: initE, install: false, packageName: 'fields-demo', toolpkgId: 'com.demo.fields', displayName: 'Fields Demo', author: 'Alice', description: 'A "described" plugin', version: '1.2.3', apiVersion: '1.0.1', logo: 'icon', manifestExtras: extrasE });
+    ok(resE.ok, 'init 接受 description/version/apiVersion/logo/manifestExtras', JSON.stringify(resE.errors));
+    if (resE.ok) {
+        var me = JSON.parse(fs.readFileSync(path.join(initE, 'manifest.json'), 'utf8'));
+        equal(me.description.zh, 'A "described" plugin', 'init 写入 description.zh');
+        equal(me.description.en, 'A "described" plugin', 'init 写入 description.en');
+        equal(me.version, '1.2.3', 'init 写入 manifest version');
+        equal(me.api_version, '1.0.1', 'init 写入 api_version');
+        equal(me.logo, 'icon', 'init 写入 logo');
+        equal(JSON.stringify(me.resources), JSON.stringify(extrasE.resources), 'init 写入 manifestExtras.resources');
+        equal(JSON.stringify(me.subpackages), JSON.stringify(extrasE.subpackages), 'init 写入 manifestExtras.subpackages');
+        var pe = JSON.parse(fs.readFileSync(path.join(initE, 'package.json'), 'utf8'));
+        equal(pe.version, '1.2.3', 'init 同步 package.json version');
+        equal(pe.description, 'A "described" plugin', 'init 同步 package.json description');
+    }
+    var baseValid = { packageName: 'demo', toolpkgId: 'com.demo.e', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
+    var badLogo = lib.validateInitValues(Object.assign({}, baseValid, { logo: 'icon', manifestExtras: { resources: [{ key: 'other', path: 'x' }] } }));
+    ok(badLogo.some(function (e) { return e.indexOf('logo must reference a resources[].key') >= 0; }), 'logo 必须引用 resources[].key');
+    ok(!lib.parseManifestExtras('{bad').ok, 'manifestExtras 拒绝非法 JSON');
+    ok(!lib.parseManifestExtras('{"unknown":[]}').ok, 'manifestExtras 拒绝未知顶层字段');
+
+    var cliInit3 = path.join(TMP, 'init-cli-fields');
+    var fieldsPath = path.join(TMP, 'init-extra-fields.json');
+    fs.writeFileSync(fieldsPath, JSON.stringify({ resources: [{ key: 'icon', path: 'assets/icon.svg', mime: 'image/svg+xml' }] }, null, 2));
+    var cliInitRun3 = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliInit3, '--no-input', '--no-install', '--name', 'fields-cli', '--id', 'com.demo.fieldscli', '--display-name', 'Fields CLI', '--author', 'Alice', '--description', 'CLI description', '--version', '2.0.0', '--api-version', '1.0.1', '--logo', 'icon', '--manifest-fields', fieldsPath], { encoding: 'utf8' });
+    equal(cliInitRun3.status, 0, 'CLI init 新字段 flags 成功', (cliInitRun3.stderr || '').slice(-300));
+    if (cliInitRun3.status === 0) {
+        var cliFieldsManifest = JSON.parse(fs.readFileSync(path.join(cliInit3, 'manifest.json'), 'utf8'));
+        equal(cliFieldsManifest.description.zh, 'CLI description', 'CLI --description 生效');
+        equal(cliFieldsManifest.version, '2.0.0', 'CLI --version 生效');
+        equal(cliFieldsManifest.api_version, '1.0.1', 'CLI --api-version 生效');
+        equal(cliFieldsManifest.logo, 'icon', 'CLI --logo 生效');
+        equal(cliFieldsManifest.resources[0].key, 'icon', 'CLI --manifest-fields 写入 resources');
+        var cliFieldsPkg = JSON.parse(fs.readFileSync(path.join(cliInit3, 'package.json'), 'utf8'));
+        equal(cliFieldsPkg.version, '2.0.0', 'CLI init 同步 package.json version');
+        equal(cliFieldsPkg.description, 'CLI description', 'CLI init 同步 package.json description');
+    }
+
+    // 21. TUI：manifestExtras JSON 校验与编辑
+    var pair4 = makeTuiPair();
+    var pending4 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair4.input, pair4.output);
+    pair4.input.write('\t'.repeat(8) + bs.repeat(2) + 'not-json' + '\r');
+    await new Promise(function (resolve) { setTimeout(resolve, 30); });
+    ok(pair4.input.isRaw === true, 'TUI 额外字段 JSON 非法时保持交互');
+    ok(pair4.text.indexOf('extra manifest fields are not valid JSON') >= 0, 'TUI 显示额外字段 JSON 错误');
+    pair4.input.write(bs.repeat(8) + '{"resources":[]}' + '\r');
+    var tuiRes4 = await withTimeout(pending4, 3000);
+    ok(tuiRes4 !== null, 'TUI 修正额外字段 JSON 后返回结果');
+    if (tuiRes4 !== null) equal(JSON.stringify(tuiRes4.manifestExtras), JSON.stringify({ resources: [] }), 'TUI 返回编辑后的 manifestExtras');
 
     console.log('');
     if (failures.length > 0) {

@@ -177,7 +177,7 @@ function main() {
         'package/dist/lib/ui.js', 'package/dist/lib/zip.js',
         'package/templates/hello/manifest.json', 'package/templates/hello/package.json',
         'package/templates/hello/tsconfig.json', 'package/templates/hello/src/main.ts',
-        'package/templates/hello/src/ui/hello.ui.ts', 'package/templates/hello/types/v100/toolpkg.d.ts'
+        'package/templates/hello/src/ui/hello.ui.ts', 'package/templates/hello/types/v100+/toolpkg.d.ts'
     ];
     var missing = required.filter(function (name) { return entries.indexOf(name) < 0; });
     var leaked = entries.filter(function (name) {

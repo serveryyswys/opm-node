@@ -15,6 +15,6 @@
   },
   "include": [
     "src/**/*.ts",
-    "types/v100/**/*.d.ts"
+    "types/v100+/**/*.d.ts"
   ]
 }

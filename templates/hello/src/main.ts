@@ -43,7 +43,7 @@
  * require chain from manifest.main, and that require is how the screen enters the tool package.
  */
 
-import type { ToolPkg as ToolPkgTypes } from "../types/v100/toolpkg";
+import type { ToolPkg as ToolPkgTypes } from "../types/v100+/toolpkg";
 import "./ui/hello.ui.js";
 
 /**
