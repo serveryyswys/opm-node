@@ -8,8 +8,8 @@ export { runBuild } from './commands/build';
 export type { BuildOptions, BuildReport } from './commands/build';
 export { describeVersions } from './lib/version';
 
-export { initProject, OPM_PACKAGE } from './lib/init';
-export type { InitOptions, InitResult } from './lib/init';
+export { initProject, OPM_PACKAGE, INIT_TEMPLATE, defaultInitValues, validateInitValues, validatePackageName, validateToolpkgId, validateDisplayName, validateAuthor } from './lib/init';
+export type { InitOptions, InitResult, InitValues } from './lib/init';
 export { auditDependencies, installDependencies } from './lib/dependencies';
 export type { DependencyAudit } from './lib/dependencies';
 export type { VersionReport } from './lib/version';

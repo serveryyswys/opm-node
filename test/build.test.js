@@ -246,6 +246,302 @@ async function run() {
     ok(styleIn(envWith({ NO_COLOR: '1', FORCE_COLOR: '1' })).indexOf(ESCAPE) < 0, 'NO_COLOR 优先于 FORCE_COLOR');
     ok(styleIn(envWith({})).indexOf(ESCAPE) < 0, '输出不是 tty 时不带转义序列');
 
+    // 13. manifest 声明的资源自动进包（resources / wasm / public_api / templates / logo）
+    var d13 = makeProject('manifest-resources', {
+        'manifest.json': manifest({
+            toolpkg_id: 'top.real.res',
+            resources: [
+                { key: 'logo', path: 'resources/logo.svg', mime: 'image/svg+xml' },
+                { key: 'data', path: 'resources/data.bin' },
+                { key: 'notes', path: 'resources/notes.txt' },
+                { key: 'flow', path: 'resources/flow.json', mime: 'application/json' },
+                { key: 'ws', path: 'resources/workspace' }
+            ],
+            logo: 'LOGO',
+            wasm_modules: [{ id: 'core', path: 'modules/core.wasm', exports: ['add'], source_language: 'assemblyscript', abi: 'scalar' }],
+            workflow_templates: [{ id: 'wf', resource_key: 'flow' }],
+            workspace_templates: [{ id: 'ws1', resource_key: 'ws' }],
+            public_api: 'src/api.ts'
+        }),
+        'main.js': 'exports.registerToolPkg = function () { return true; };\n',
+        'resources/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        'resources/data.bin': Buffer.from([0, 1, 2, 255, 10]),
+        'resources/notes.txt': 'notes\n',
+        'resources/flow.json': JSON.stringify({ nodes: [] }),
+        'resources/workspace/.operit/config.json': '{"name":"demo"}\n',
+        'resources/workspace/notes/a.txt': 'inside\n',
+        'modules/core.wasm': Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
+        'src/api.ts': 'export function hello(): string { return "hi"; }\n'
+    });
+    var r13 = await lib.runBuild({ projectDir: d13 });
+    ok(r13.ok, 'manifest 声明的资源自动进包', (r13.message || '') + ' ' + JSON.stringify(r13.resourceErrors || []));
+    if (r13.ok) {
+        var a13 = archive(r13.toolpkgPath);
+        [
+            'resources/logo.svg', 'resources/data.bin', 'resources/notes.txt', 'resources/flow.json',
+            'resources/workspace/.operit/config.json', 'resources/workspace/notes/a.txt',
+            'modules/core.wasm', 'src/api.ts'
+        ].forEach(function (name) {
+            ok(a13.names.indexOf(name) >= 0, '资源进归档: ' + name);
+        });
+        ok(Buffer.compare(a13.map['resources/data.bin'], Buffer.from([0, 1, 2, 255, 10])) === 0, '二进制资源字节不变');
+        ok(a13.map['resources/workspace/.operit/config.json'].toString().indexOf('demo') >= 0, '目录资源保留 .operit/config.json 内容');
+        ok(Array.isArray(r13.resourceFiles) && r13.resourceFiles.indexOf('resources/workspace/.operit/config.json') >= 0, 'BuildReport 列出资源文件');
+    }
+
+    // 14. 资源声明错误让构建失败并给出可读原因
+    var d14 = makeProject('resources-missing', {
+        'manifest.json': manifest({ resources: [{ key: 'nope', path: 'resources/nope.txt' }] }),
+        'main.js': 'module.exports = 1;\n'
+    });
+    var r14 = await lib.runBuild({ projectDir: d14 });
+    ok(!r14.ok, '缺失的 manifest 资源让构建失败');
+    equal(r14.stage, 'resources', '资源错误阶段是 resources');
+    ok(Array.isArray(r14.resourceErrors) && r14.resourceErrors.some(function (x) { return x.indexOf('not found') >= 0; }), '报告缺失资源');
+
+    var d15 = makeProject('resources-ws-bad', {
+        'manifest.json': manifest({
+            resources: [{ key: 'ws', path: 'resources/ws' }],
+            workspace_templates: [{ id: 'w', resource_key: 'ws' }]
+        }),
+        'main.js': 'module.exports = 1;\n',
+        'resources/ws/readme.txt': 'x\n'
+    });
+    var r15 = await lib.runBuild({ projectDir: d15 });
+    ok(!r15.ok, 'workspace 模板缺少 .operit/config.json 时失败');
+    equal(r15.stage, 'resources', 'workspace 模板错误阶段是 resources');
+    ok(Array.isArray(r15.resourceErrors) && r15.resourceErrors.some(function (x) { return x.indexOf('.operit/config.json') >= 0; }), '报告缺少 .operit/config.json');
+
+    var d16 = makeProject('resources-bad-refs', {
+        'manifest.json': manifest({
+            resources: [
+                { key: 'logo', path: 'resources/logo.txt' },
+                { key: 'flow', path: 'resources/flow.json' }
+            ],
+            logo: 'logo',
+            workflow_templates: [{ id: 'wf', resource_key: 'flow' }]
+        }),
+        'main.js': 'module.exports = 1;\n',
+        'resources/logo.txt': 'not an image\n',
+        'resources/flow.json': 'not json\n'
+    });
+    var r16 = await lib.runBuild({ projectDir: d16 });
+    ok(!r16.ok, '非法 logo 与 workflow JSON 让构建失败');
+    ok(Array.isArray(r16.resourceErrors) && r16.resourceErrors.some(function (x) { return x.indexOf('must be an SVG') >= 0; }), '报告非法 logo 格式');
+    ok(Array.isArray(r16.resourceErrors) && r16.resourceErrors.some(function (x) { return x.indexOf('is not valid JSON') >= 0; }), '报告非法 workflow JSON');
+
+    // 15. --tsc / tscPath：显式指定编译器，优先于项目自带 typescript
+    var customTscDir = path.join(TMP, 'custom tsc');
+    fs.mkdirSync(customTscDir, { recursive: true });
+    var customTsc = path.join(customTscDir, 'fake tsc.js');
+    fs.writeFileSync(customTsc, "var fs = require('fs');\nvar path = require('path');\nvar out = path.join(process.cwd(), 'dist');\nfs.mkdirSync(out, { recursive: true });\nfs.writeFileSync(path.join(out, 'main.js'), \"exports.MARK = 'explicit-tsc';\\n\");\n");
+    var ownTscSource = "var fs = require('fs');\nvar path = require('path');\nvar out = path.join(process.cwd(), 'dist');\nfs.mkdirSync(out, { recursive: true });\nfs.writeFileSync(path.join(out, 'main.js'), \"exports.MARK = 'own-typescript';\\n\");\n";
+    var d17 = makeProject('tsc-explicit', {
+        'manifest.json': manifest({ toolpkg_id: 'top.real.tse', main: 'dist/main.js' }),
+        'tsconfig.json': JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' }, include: ['src/**/*.ts'] }),
+        'src/main.ts': 'export const x: number = 1;\n',
+        'node_modules/typescript/package.json': JSON.stringify({ name: 'typescript', version: '9.9.9', bin: { tsc: 'own-tsc.js' } }),
+        'node_modules/typescript/own-tsc.js': ownTscSource
+    });
+    var r17 = await lib.runBuild({ projectDir: d17, tscPath: customTsc });
+    ok(r17.ok, '显式 tscPath 能编译', r17.message);
+    if (r17.ok) {
+        var main17 = archive(r17.toolpkgPath).map['dist/main.js'].toString();
+        ok(main17.indexOf('explicit-tsc') >= 0, '显式 tsc 覆盖项目自带 typescript', main17.slice(0, 80));
+    }
+    var r17own = await lib.runBuild({ projectDir: d17 });
+    ok(r17own.ok, '未指定 tscPath 时仍用项目自带 typescript', r17own.message);
+    if (r17own.ok) {
+        var main17own = archive(r17own.toolpkgPath).map['dist/main.js'].toString();
+        ok(main17own.indexOf('own-typescript') >= 0, '默认查找顺序保持不变', main17own.slice(0, 80));
+    }
+    var r17missing = await lib.runBuild({ projectDir: d17, tscPath: path.join(TMP, 'no-such-tsc.js') });
+    ok(!r17missing.ok, '不存在的 tscPath 让构建失败');
+    equal(r17missing.stage, 'compile', 'tsc 缺失失败阶段是 compile');
+    ok(String(r17missing.message || '').indexOf('tsc not found') >= 0, 'tsc 缺失消息包含 tsc not found', r17missing.message);
+
+    var cliPath = path.join(__dirname, '..', 'dist', 'cli.js');
+    var cli17 = childProcess.spawnSync(process.execPath, [cliPath, 'build', d17, '--tsc', customTsc, '--no-install'], { encoding: 'utf8' });
+    ok(cli17.status === 0, 'CLI --tsc 带空格的路径能构建', (cli17.stderr || cli17.stdout || '').slice(-300));
+    if (cli17.status === 0) {
+        var out17 = path.join(d17, 'opmbuild', 'tsc-explicit.toolpkg');
+        ok(fs.existsSync(out17), 'CLI --tsc 输出默认产物');
+        if (fs.existsSync(out17)) {
+            ok(archive(out17).map['dist/main.js'].toString().indexOf('explicit-tsc') >= 0, 'CLI --tsc 用的是显式指定的编译器');
+        }
+    }
+    fs.writeFileSync(path.join(d17, 'manifest.opmbuild.json'), JSON.stringify({ tsc: customTsc }, null, 2));
+    var cli17cfg = childProcess.spawnSync(process.execPath, [cliPath, 'build', d17, '--no-install'], { encoding: 'utf8' });
+    ok(cli17cfg.status === 0, 'manifest.opmbuild.json 的 tsc 键能构建', (cli17cfg.stderr || cli17cfg.stdout || '').slice(-300));
+
+    // 16. init：内置 hello 模板、词替换、转义、author 省略、build 脚本
+    var initA = path.join(TMP, 'init-template');
+    var initRes = lib.initProject({ projectDir: initA, install: false, packageName: 'demo-plugin', toolpkgId: 'com.demo.plugin', displayName: 'Demo "Quoted" Plugin', author: 'Alice Example' });
+    ok(initRes.ok, 'initProject 用内置模板生成工程', JSON.stringify(initRes.errors));
+    equal(initRes.template, 'hello', 'init 记录模板名');
+    ok(initRes.created.indexOf('manifest.json') >= 0 && initRes.created.indexOf('src/main.ts') >= 0, 'init 创建 manifest 与 TS 入口');
+    ok(initRes.created.indexOf('types/v100/toolpkg.d.ts') >= 0, 'init 复制 v100 类型');
+    ok(initRes.created.indexOf('docs/README.zh-CN.md') >= 0, 'init 复制中英文 README');
+    if (initRes.ok) {
+        var im = JSON.parse(fs.readFileSync(path.join(initA, 'manifest.json'), 'utf8'));
+        equal(im.toolpkg_id, 'com.demo.plugin', 'init 替换 toolpkg_id');
+        equal(im.display_name.zh, 'Demo "Quoted" Plugin', 'init 替换中文显示名');
+        equal(im.display_name.en, 'Demo "Quoted" Plugin', 'init 替换英文显示名');
+        equal(im.display_name.default, 'Demo "Quoted" Plugin', 'init 替换默认显示名');
+        equal(JSON.stringify(im.author), JSON.stringify(['Alice Example']), 'init 写入 author 数组');
+        var ip = JSON.parse(fs.readFileSync(path.join(initA, 'package.json'), 'utf8'));
+        equal(ip.name, 'demo-plugin', 'init 替换 package name');
+        equal(ip.scripts.build, 'opm build --out demo-plugin', '包名与目录名不同时 build 脚本带 --out');
+        ok(ip.devDependencies && ip.devDependencies['@serveryyswys/opm'] !== undefined, '模板 devDependencies 包含 opm');
+        ok(ip.devDependencies && ip.devDependencies.typescript !== undefined, '模板 devDependencies 包含 typescript');
+        var mainText = fs.readFileSync(path.join(initA, 'src/main.ts'), 'utf8');
+        ok(mainText.indexOf('com.demo.plugin') >= 0, 'TS 源码替换 TOOLPKG_ID');
+        ok(mainText.indexOf('com.serveryyswys.hello_toolpkg') < 0, 'TS 源码无旧 toolpkg_id');
+        ok(mainText.indexOf('operit-plugin-example') < 0, 'TS 源码无旧包名');
+        ok(mainText.indexOf('Hello ToolPkg') < 0, 'TS 源码无旧显示名');
+        ok(mainText.indexOf('Demo \\"Quoted\\" Plugin') >= 0, '模板字符串里的显示名被转义');
+        ok(mainText.indexOf('Demo "Quoted" Plugin') >= 0, '模板注释里的显示名保持原样');
+        var lock = JSON.parse(fs.readFileSync(path.join(initA, 'package-lock.json'), 'utf8'));
+        equal(lock.name, 'demo-plugin', 'package-lock 顶层 name 被替换');
+        equal(lock.packages[''].name, 'demo-plugin', 'package-lock 根包 name 被替换');
+        var readmeA = fs.readFileSync(path.join(initA, 'README.md'), 'utf8');
+        ok(readmeA.indexOf('operit-plugin-example') < 0 && readmeA.indexOf('Hello Example Plugin') < 0, 'README 里的示例词被替换');
+    }
+
+    var initB = path.join(TMP, 'init-no-author');
+    var resB = lib.initProject({ projectDir: initB, install: false, packageName: 'init-no-author', toolpkgId: 'com.demo.b', displayName: 'No Author', author: '' });
+    ok(resB.ok, 'author 留空也能生成工程', JSON.stringify(resB.errors));
+    if (resB.ok) {
+        var mb = JSON.parse(fs.readFileSync(path.join(initB, 'manifest.json'), 'utf8'));
+        ok(!Object.prototype.hasOwnProperty.call(mb, 'author'), 'author 留空时 manifest 不写 author');
+        var pkgB = JSON.parse(fs.readFileSync(path.join(initB, 'package.json'), 'utf8'));
+        equal(pkgB.scripts.build, 'opm build', '包名与目录名相同时 build 脚本不带 --out');
+    }
+
+    // 17. init：已有 package.json 只补缺，--overwrite 才覆盖
+    var initC = path.join(TMP, 'init-merge');
+    fs.mkdirSync(initC, { recursive: true });
+    fs.writeFileSync(path.join(initC, 'package.json'), JSON.stringify({ name: 'old-name', version: '1.0.0', scripts: { build: 'custom-build' }, devDependencies: { '@serveryyswys/opm': '0.1.8' } }, null, 2));
+    var resC = lib.initProject({ projectDir: initC, install: false, packageName: 'new-name', toolpkgId: 'com.demo.c', displayName: 'Merge Demo', author: 'Bob' });
+    ok(resC.ok, '已有 package.json 时 init 能合并', JSON.stringify(resC.errors));
+    if (resC.ok) {
+        var pc = JSON.parse(fs.readFileSync(path.join(initC, 'package.json'), 'utf8'));
+        equal(pc.name, 'old-name', '合并时保留已有 name');
+        equal(pc.scripts.build, 'custom-build', '合并时保留已有 build 脚本');
+        equal(pc.scripts.verify, 'opm verify', '合并时补 verify 脚本');
+        equal(pc.scripts.typecheck, 'tsc --noEmit', '合并时补 typecheck 脚本');
+        equal(pc.devDependencies['@serveryyswys/opm'], '0.1.8', '合并时保留已有 devDependency 版本');
+        equal(pc.devDependencies['@serveryyswys/node.operit'], 'latest', '合并时补 node.operit');
+        equal(pc.devDependencies.typescript, 'latest', '合并时补 typescript');
+        ok(resC.updated.indexOf('package.json') >= 0, '合并后把 package.json 记为 updated');
+        ok(resC.notes.some(function (n) { return n.indexOf('package.json already existed') >= 0; }), '合并时给出提示');
+    }
+    var resC2 = lib.initProject({ projectDir: initC, install: false, overwrite: true, packageName: 'new-name', toolpkgId: 'com.demo.c', displayName: 'Merge Demo', author: 'Bob' });
+    ok(resC2.ok, '--overwrite 重新生成成功', JSON.stringify(resC2.errors));
+    if (resC2.ok) {
+        var pc2 = JSON.parse(fs.readFileSync(path.join(initC, 'package.json'), 'utf8'));
+        equal(pc2.name, 'new-name', '--overwrite 替换 package name');
+        equal(pc2.scripts.build, 'opm build --out new-name', '--overwrite 替换 build 脚本');
+        ok(resC2.updated.indexOf('package.json') >= 0, '--overwrite 把 package.json 记为 updated');
+    }
+
+    // 18. init：非法值与 CLI 非 TTY 行为
+    var invalidErrors = lib.validateInitValues({ packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: 'a\nb' });
+    equal(invalidErrors.length, 4, 'validateInitValues 报告四个非法字段');
+    var initD = path.join(TMP, 'init-invalid');
+    var resD = lib.initProject({ projectDir: initD, install: false, packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: '' });
+    ok(!resD.ok, '非法 init 值返回失败');
+    ok(!fs.existsSync(initD), '非法 init 值不创建工程目录');
+
+    var cliInit = path.join(TMP, 'init-cli-default');
+    var cliInitRun = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliInit, '--no-install'], { encoding: 'utf8' });
+    equal(cliInitRun.status, 0, 'CLI init 非 TTY 用默认值退出 0');
+    ok((cliInitRun.stdout || '').indexOf('stdin is not a terminal; using default values') >= 0, 'CLI init 非 TTY 给出说明');
+    if (cliInitRun.status === 0) {
+        var cliManifest = JSON.parse(fs.readFileSync(path.join(cliInit, 'manifest.json'), 'utf8'));
+        equal(cliManifest.toolpkg_id, 'com.example.init-cli-default', 'CLI init 默认 toolpkg_id 取自目录名');
+        equal(cliManifest.display_name.default, 'init-cli-default', 'CLI init 默认显示名取自目录名');
+        var cliPkg = JSON.parse(fs.readFileSync(path.join(cliInit, 'package.json'), 'utf8'));
+        equal(cliPkg.name, 'init-cli-default', 'CLI init 默认包名取自目录名');
+    }
+
+    var cliInit2 = path.join(TMP, 'init-cli-flags');
+    var cliInitRun2 = childProcess.spawnSync(process.execPath, [cliPath, 'init', '--no-input', '--no-install', cliInit2, '--name', 'demo-cli', '--id', 'com.demo.cli', '--display-name', 'Demo CLI', '--author', 'Alice'], { encoding: 'utf8' });
+    equal(cliInitRun2.status, 0, 'CLI init 的布尔开关不吞位置参数', (cliInitRun2.stderr || '').slice(-300));
+    if (cliInitRun2.status === 0) {
+        var flagManifest = JSON.parse(fs.readFileSync(path.join(cliInit2, 'manifest.json'), 'utf8'));
+        equal(flagManifest.toolpkg_id, 'com.demo.cli', 'CLI --id 生效');
+        equal(flagManifest.author[0], 'Alice', 'CLI --author 生效');
+        var flagPkg = JSON.parse(fs.readFileSync(path.join(cliInit2, 'package.json'), 'utf8'));
+        equal(flagPkg.scripts.build, 'opm build --out demo-cli', 'CLI init 根据包名写 build 脚本');
+    }
+
+    var cliTuiDir = path.join(TMP, 'init-cli-tui');
+    var cliTuiRun = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliTuiDir, '--tui', '--no-install'], { encoding: 'utf8' });
+    equal(cliTuiRun.status, 1, '--tui 在非 TTY 下报错退出 1');
+    ok((cliTuiRun.stderr || '').indexOf('--tui requires an interactive terminal') >= 0, '--tui 非 TTY 报错文案');
+    ok(!fs.existsSync(cliTuiDir), '--tui 非 TTY 不创建目录');
+
+    // 19. TUI：假 TTY 流上的输入、取消、校验错误与终端恢复
+    var PassThrough = require('stream').PassThrough;
+    var tuiMod = require('../dist/lib/init-tui.js');
+    function makeTuiPair() {
+        var input = new PassThrough();
+        input.isTTY = true;
+        input.isRaw = false;
+        input.setEncoding('utf8');
+        input.setRawMode = function (v) { this.isRaw = v; return this; };
+        var output = new PassThrough();
+        output.isTTY = true;
+        output.columns = 120;
+        output.rows = 30;
+        var box = { input: input, output: output, text: '' };
+        output.on('data', function (d) { box.text += d.toString(); });
+        return box;
+    }
+    function withTimeout(p, ms) {
+        return new Promise(function (resolve, reject) {
+            var timer = setTimeout(function () { reject(new Error('TUI test timed out')); }, ms);
+            timer.unref();
+            p.then(function (v) { clearTimeout(timer); resolve(v); }, function (e) { clearTimeout(timer); reject(e); });
+        });
+    }
+    var pair1 = makeTuiPair();
+    var defaults1 = { packageName: 'operit-plugin-example', toolpkgId: 'com.serveryyswys.hello_toolpkg', displayName: 'Hello ToolPkg', author: '' };
+    var pending1 = tuiMod.runInitTui(defaults1, pair1.input, pair1.output);
+    var bs = '\x7f';
+    pair1.input.write(bs.repeat(defaults1.packageName.length) + 'demo-pkg' + '\t' + bs.repeat(defaults1.toolpkgId.length) + 'com.demo.x' + '\t' + bs.repeat(defaults1.displayName.length) + 'Demo TUI' + '\t' + 'Alice' + '\r');
+    var tuiRes = await withTimeout(pending1, 3000);
+    ok(tuiRes !== null, 'TUI 输入后返回结果');
+    if (tuiRes !== null) {
+        equal(tuiRes.packageName, 'demo-pkg', 'TUI 改 packageName');
+        equal(tuiRes.toolpkgId, 'com.demo.x', 'TUI 改 toolpkgId');
+        equal(tuiRes.displayName, 'Demo TUI', 'TUI 改 displayName');
+        equal(tuiRes.author, 'Alice', 'TUI 改 author');
+    }
+    ok(pair1.input.isRaw === false, 'TUI 结束后恢复 raw mode');
+    ok(pair1.text.indexOf('\x1b[?1049h') >= 0 && pair1.text.indexOf('\x1b[?1049l') >= 0, 'TUI 进入并退出全屏');
+    ok(pair1.text.indexOf('\x1b[?25h') >= 0, 'TUI 退出时恢复光标');
+
+    var pair2 = makeTuiPair();
+    var pending2 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '' }, pair2.input, pair2.output);
+    pair2.input.write('\x1b');
+    var tuiRes2 = await withTimeout(pending2, 3000);
+    equal(tuiRes2, null, 'TUI 按 Esc 取消');
+    ok(pair2.input.isRaw === false, 'TUI 取消后恢复 raw mode');
+    ok(pair2.text.indexOf('\x1b[?1049l') >= 0, 'TUI 取消后退出全屏');
+
+    var pair3 = makeTuiPair();
+    var pending3 = tuiMod.runInitTui({ packageName: 'bad name', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '' }, pair3.input, pair3.output);
+    pair3.input.write('\r');
+    await new Promise(function (resolve) { setTimeout(resolve, 30); });
+    ok(pair3.input.isRaw === true, 'TUI 校验失败时保持交互');
+    pair3.input.write(bs.repeat(8) + 'good-name' + '\r');
+    var tuiRes3 = await withTimeout(pending3, 3000);
+    ok(tuiRes3 !== null, 'TUI 修正校验错误后返回结果');
+    if (tuiRes3 !== null) equal(tuiRes3.packageName, 'good-name', 'TUI 采用修正后的值');
+    ok(pair3.text.indexOf('package name must start with') >= 0, 'TUI 显示校验错误原因');
+
     console.log('');
     if (failures.length > 0) {
         console.log('失败样例:');

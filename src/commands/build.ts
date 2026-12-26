@@ -32,6 +32,7 @@ import { normalizePath, scanGlobalRefs } from '../build/rewriter';
 import { scanGlobalRefsAst } from '../lib/globalscan';
 import { prepareGlobalShadow, cleanupGlobalShadow } from '../build/globalshadow';
 import { isExcluded as isExcludedShared, expandExtraEntry } from '../build/extrafiles';
+import { collectManifestResources } from '../build/resources';
 import { renderPackInfo, PackInfoOptions } from '../build/packinfo';
 import { readTextSafeAsync } from '../core/nodesafe';
 
@@ -42,6 +43,8 @@ export interface BuildOptions {
     dryRun?: boolean;
     /** 跳过编译（TS 模式才有效） */
     skipCompile?: boolean;
+    /** 显式指定的 tsc 入口（相对路径按 projectDir 解析）；省略时用项目依赖或 opm 自带的 typescript */
+    tscPath?: string;
     /** 编译输出兜底目录（相对项目根，默认 .opm_build）——仅当 tsconfig 未声明 outDir 时用 */
     outDirRel?: string;
     /** 组装临时目录（绝对路径），默认放在项目外系统临时区，构建后删除 */
@@ -77,6 +80,10 @@ export interface BuildReport {
     missing?: Array<{ from: string; name: string; reason: string }>;
     /** 额外文件注入结果（找到几个 / 缺失几个） */
     extraFiles?: { added: string[]; missing: string[] };
+    /** 从 manifest 资源字段收集到的归档路径 */
+    resourceFiles?: string[];
+    /** manifest 资源声明错误（stage = resources） */
+    resourceErrors?: string[];
     /** 动态 require 记录（prefix 空=完全动态，会导致构建失败） */
     dynamicRequires?: Array<{ from: string; prefix: string; line: number }>;
     compileStdout?: string;
@@ -106,6 +113,38 @@ async function readBinaryBase64(path: string): Promise<string | null> {
     } catch (e) {
         return null;
     }
+}
+
+/** 把一个磁盘文件放进归档（文本按 UTF-8 读，其余按二进制 base64）。
+ *  先在 projectDir 下找，找不到再在 tsc 产物目录（artifactDirRel）下找。 */
+async function addFileFromDisk(
+    files: Map<string, ArchiveFile>,
+    projectDir: string,
+    artifactDirRel: string | null,
+    rel: string
+): Promise<'exists' | 'added' | 'missing' | 'read-failed'> {
+    if (files.has(rel)) return 'exists';
+    let disk = join(projectDir, rel);
+    let present = await exists(disk);
+    if (!present && artifactDirRel) {
+        const alt = join(join(projectDir, artifactDirRel), rel);
+        if (await exists(alt)) { disk = alt; present = true; }
+    }
+    if (!present) return 'missing';
+    // 按扩展名分流：文本白名单走 read，其余（图片/字体/wasm/二进制）走 readBinary。
+    const isTextExt = /\.(js|mjs|cjs|ts|tsx|jsx|json|json5|txt|md|markdown|html|htm|css|scss|less|xml|svg|yaml|yml|toml|ini|cfg|conf|csv|tsv|map|sh|bat|ps1|py|java|kt|c|h|cpp|hpp|go|rs|rb|php|sql|graphql|vue|svelte|env|gitignore|npmrc|editorconfig|license|readme)$/i.test(rel);
+    let content: string | null = null;
+    if (isTextExt) content = await readText(disk);
+    // Tools.Files.read 对二进制会返回这条错误串，按二进制处理。
+    if (content === 'Failed to decode image file.') content = null;
+    if (content !== null) {
+        files.set(rel, { text: content, kind: 'extra' });
+        return 'added';
+    }
+    const b64 = await readBinaryBase64(disk);
+    if (b64 === null) return 'read-failed';
+    files.set(rel, { text: '', binary: b64, kind: 'extra' });
+    return 'added';
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -260,7 +299,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
     let effectiveOutDirRel = outDirRel;
     let compileStdout = '';
     if (mode === 'ts' && !opts.skipCompile) {
-        const c = await compileProject({ projectDir: projectDir, outDirRel: outDirRel });
+        const c = await compileProject({ projectDir: projectDir, outDirRel: outDirRel, tscPath: opts.tscPath });
         effectiveOutDirRel = c.outDir || outDirRel;
         compileStdout = c.stdout;
         if (!c.ok) {
@@ -382,8 +421,35 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         };
     }
 
-    // ---------- 7.5 注入额外强制文件（LICENSE / README 等）----------
+    // ---------- 7.2 manifest 声明的资源（resources / wasm / templates / public_api / logo）----------
     const files = reached.files;
+    const resourceResult = collectManifestResources(projectDir, manifest as Record<string, unknown>, excludePrefixes);
+    if (resourceResult.errors.length > 0) {
+        return {
+            ok: false, mode: mode, stage: 'resources',
+            message: 'manifest resources are invalid or missing',
+            resourceErrors: resourceResult.errors,
+            compileStdout: compileStdout
+        };
+    }
+    const resourceAdded: string[] = [];
+    const resourceReadErrors: string[] = [];
+    for (const rel of resourceResult.files) {
+        const result = await addFileFromDisk(files, projectDir, artifactDirRel, rel);
+        if (result === 'missing') resourceReadErrors.push(rel + ' (file not found)');
+        else if (result === 'read-failed') resourceReadErrors.push(rel + ' (read failed)');
+        else resourceAdded.push(rel);
+    }
+    if (resourceReadErrors.length > 0) {
+        return {
+            ok: false, mode: mode, stage: 'resources',
+            message: 'manifest resources could not be read',
+            resourceErrors: resourceReadErrors,
+            compileStdout: compileStdout
+        };
+    }
+
+    // ---------- 7.5 注入额外强制文件（LICENSE / README 等）----------
     const extraAdded: string[] = [];
     const extraMissing: string[] = [];
     const extraList = opts.extraFiles || [];
@@ -400,35 +466,14 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
             continue;
         }
         for (const rel2 of expanded) {
-            if (files.has(rel2)) { extraAdded.push(rel2); continue; }
-            // 定位磁盘实体：项目根 -> 产物目录（ts 模式资源可能被 tsc 拷过去）
-            let disk = join(projectDir, rel2);
-            let exists0 = await exists(disk);
-            if (!exists0 && artifactDirRel) {
-                const alt = join(join(projectDir, artifactDirRel), rel2);
-                if (await exists(alt)) { disk = alt; exists0 = true; }
-            }
-            if (!exists0) {
+            const result = await addFileFromDisk(files, projectDir, artifactDirRel, rel2);
+            if (result === 'missing') {
                 extraMissing.push(rel2 + ' (file not found)');
                 continue;
             }
-            // 按扩展名分流：文本白名单走 read，其余（图片/字体/wasm/二进制）走 readBinary。
-            // 注意：Tools.Files.read 对二进制不抛异常，而是返回 "Failed to decode image file."
-            // 之类的错误串——故不能只靠读失败判断，必须按扩展名 + 内容兜底双保险。
-            const isTextExt = /\.(js|mjs|cjs|ts|tsx|jsx|json|json5|txt|md|markdown|html|htm|css|scss|less|xml|svg|yaml|yml|toml|ini|cfg|conf|csv|tsv|map|sh|bat|ps1|py|java|kt|c|h|cpp|hpp|go|rs|rb|php|sql|graphql|vue|svelte|env|gitignore|npmrc|editorconfig|license|readme)$/i.test(rel2);
-            let content: string | null = null;
-            if (isTextExt) content = await readText(disk);
-            // 兜底：命中 read 的二进制错误串 -> 视为二进制
-            if (content === 'Failed to decode image file.') content = null;
-            if (content !== null) {
-                files.set(rel2, { text: content, kind: 'extra' });
-            } else {
-                const b64 = await readBinaryBase64(disk);
-                if (b64 === null) {
-                    extraMissing.push(rel2 + ' (read failed)');
-                    continue;
-                }
-                files.set(rel2, { text: '', binary: b64, kind: 'extra' });
+            if (result === 'read-failed') {
+                extraMissing.push(rel2 + ' (read failed)');
+                continue;
             }
             extraAdded.push(rel2);
         }
@@ -492,6 +537,7 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
             stage: 'done',
             message: 'checked ' + files.size + ' files, nothing written',
             fileCount: files.size,
+            resourceFiles: resourceAdded,
             bareNames: reached.bareNames,
             violations: reached.violations,
             missing: reached.missing,
@@ -522,11 +568,13 @@ export async function runBuild(opts: BuildOptions): Promise<BuildReport> {
         mode: mode,
         stage: 'done',
         message: 'build succeeded (' + mode + ' mode): ' + pack.message + (shadowMsg ? ', ' + shadowMsg : '') +
+                 (resourceAdded.length ? ', resources +' + resourceAdded.length : '') +
                  (extraAdded.length ? ', extra files +' + extraAdded.length : '') +
                  (extraMissing.length ? ', extra files missing ' + extraMissing.length : '') +
                  (packinfoAdded ? ', PACKINFO' : ''),
         toolpkgPath: pack.toolpkgPath,
         fileCount: pack.fileCount,
+        resourceFiles: resourceAdded,
         bareNames: reached.bareNames,
         extraFiles: { added: extraAdded, missing: extraMissing },
         dynamicRequires: reached.dynamicRequires,

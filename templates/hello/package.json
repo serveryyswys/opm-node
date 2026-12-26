@@ -1,0 +1,16 @@
+{
+  "name": "operit-plugin-example",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Operit ToolPkg API 1.0.0 example: sidebar + toolbox UI, app lifecycle hook, XML render hook.",
+  "scripts": {
+    "build": "opm build",
+    "verify": "opm verify",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@serveryyswys/node.operit": "^0.1.10",
+    "@serveryyswys/opm": "^0.1.8",
+    "typescript": "^7.1.2"
+  }
+}

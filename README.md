@@ -14,24 +14,33 @@ npm i -D @serveryyswys/opm @serveryyswys/node.operit
 
 ## 用法
 
-### 先把工程准备起来（可选，但推荐）
+### 用内置模板起步：opm init
 
 ```bash
-opm init                      # 在当前目录
-opm init ./my-plugin          # 或指定目录
+opm init                      # 在当前目录交互式提问（终端里）
+opm init ./my-plugin          # 指定目录
+opm init --tui                # 全屏 TUI 表单：方向键/Tab 切换，Enter 提交，Esc 取消
+opm init --no-input           # 不提问，用默认值（--yes 等价）
 opm init --no-install         # 只写文件，不跑 npm install
-opm init --verbose            # 顺带打印它替你做的判断（toolpkg_id、outDir 对齐）
+opm init --name my-plugin --id com.example.my_plugin --display-name "My Plugin" --author "Alice"
+opm init --overwrite          # 用模板覆盖已存在的文件和 package.json
+opm init --verbose            # 打印模板与替换值等 notes
 ```
 
-它只管三件最容易写错的事：
+`opm init` 从内置的 hello 示例模板生成一个可构建的 TypeScript ToolPkg 工程（`templates/hello`，随 npm 包一起发布）：
+写入 `manifest.json`、`src/main.ts`、`src/ui/hello.ui.ts`、`tsconfig.json`、`types/v100` 类型、`README.md` 等。
+复制时替换：`com.serveryyswys.hello_toolpkg` → toolpkg_id，`operit-plugin-example` → 包名，
+模板里的显示名 → 显示名。`manifest.json` / `package.json` 用 JSON 解析后改字段；TS 源码只对字符串字面量里的显示名转义。
 
-1. `package.json` 补上 `scripts.build = "opm build"`，以及 `@serveryyswys/opm` /
-   `@serveryyswys/node.operit` 两个 devDependency（**不覆盖**已有值）；
-2. 没有 `manifest.json` 就生成一个骨架（toolpkg 的身份靠它；`toolpkg_id` 记得改成你自己的）；
-3. 工程里有 `.ts` 才补 `tsconfig.json`，且 `outDir` 与 `manifest.main` 对齐。
+默认交互式：在终端里依次询问包名、toolpkg_id、显示名、作者（回车接受方括号里的默认值）。
+`--tui` 打开全屏表单；非 TTY（管道/CI）自动用默认值并给出提示。
+`--name` / `--id` / `--display-name` / `--author` 预填这些值；`--no-input` / `--yes` 跳过提问。
+默认值优先取已有 `package.json` / `manifest.json` 的合法值，否则取目录名（toolpkg_id 为 `com.example.<包名>`）。
 
-默认会装一次依赖。
-（用私有源的团队，装的就是私有源里的 `node.operit`）。
+已有文件默认保留，只补缺失的；已有 `package.json` 只补缺失的 scripts 与 devDependencies
+（`@serveryyswys/opm`、`@serveryyswys/node.operit`、`typescript`）。`--overwrite` 才用模板覆盖。
+包名与目录名不同时 `scripts.build` 写成 `opm build --out <包名>`，让产物名和包名一致。
+默认会跑一次 `npm install`；`--no-install` 跳过并在 Next 里提示先 `npm install`。
 
 ### 然后构建
 
@@ -53,8 +62,8 @@ npm run build                  # npm 会把 node_modules/.bin/opm 放进 PATH
 其他命令：
 
 ```bash
-opm build [项目目录] [--out <名字>] [--out-dir <目录>] [--skip-compile] [--no-install]
-opm verify [项目目录] [--skip-compile] [--no-install]
+opm build [项目目录] [--out <名字>] [--out-dir <目录>] [--tsc <路径>] [--skip-compile] [--no-install]
+opm verify [项目目录] [--tsc <路径>] [--skip-compile] [--no-install]
 opm version [项目目录]
 opm help
 ```
@@ -92,12 +101,13 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 0. **补齐依赖**：`dependencies` 里声明了却没装的包，以及 `node.operit` 本身，先跑一次
    `npm install`。缺依赖硬做的结果是一句"解析不到"，
    对使用者没有指导性。要跳过自动安装用 `--no-install`（它会明确告诉你缺什么）。
-1. 读 `manifest.json`，取可达种子：`main` + 每个 `subpackages[].entry`
+1. 读 `manifest.json`，取可达种子：`main` + 每个 `subpackages[].entry`（JS 模式还把工程内所有 `.js` 当种子）
 2. 顺 `require` 链递归收集被引用的文件（**可达性裁剪** —— 只有真被引用到的才进包）
 3. **裸名重写**为归档内的显式 `.js` 相对路径
 4. **契约拦截**：`planned` / `unsupported` 的依赖直接让构建失败，不把问题带到运行期
-5. 入口注入 `process` / `Buffer` 全局（Operit 沙盒没有这两个全局）
-6. 压成 zip，写 `.toolpkg`
+5. **收集 manifest 声明的资源**（见下文「哪些文件会进包」）
+6. 入口注入 `process` / `Buffer` 全局（Operit 沙盒没有这两个全局）
+7. 压成 zip，写 `.toolpkg`
 
 ### TS 与 JS：只看有没有 `tsconfig.json`
 
@@ -110,18 +120,31 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 （例如 `moduleResolution: node10` 在 TS 7 里被移除），优先用项目锁定的版本才不会把本来能编译的工程弄坏；
 项目没装时用 opm 自带的一份照样能 build。调用 tsc 不经过 shell，也不要求 PATH 里有全局 `tsc`。
 
+`--tsc <路径>`（或 `manifest.opmbuild.json` 的 `"tsc"` 键）可以显式指定编译器入口，优先级高于项目自带的 typescript。
+路径按项目根解析（也可用绝对路径）；`.js` 用当前 Node 执行，`.cmd`/`.bat` 在 Windows 上经 `cmd.exe`，
+其他可执行文件直接启动。路径为空或不存在会明确报错，不会悄悄换回默认编译器。`--tsc` 命令行参数覆盖配置文件的 `tsc`。
+
 ### 哪些文件会进包
 
-规则照 OPM，**只有三类**：
+进包的内容分四类：
 
 | 类别 | 处理 |
 | --- | --- |
 | `manifest.json` | 原样 |
-| `main` / `subpackages[].entry` / UI 模块 | 读入、重写裸名、顺 require 链递归收集 |
+| `main` / `subpackages[].entry` 与 require 闭包 | 读入、重写裸名、顺 require 链递归收集。JS 模式下工程内所有 `.js`/`.mjs`/`.cjs` 都是种子；TS 模式只从 `manifest.main` 和 `subpackages[].entry` 出发，所以 UI 页面要在入口里 `import`（示例里的副作用 import 就是为此），否则用 `extra_files` 显式加入 |
+| manifest 声明的资源 | 自动收集，不用写 `extra_files`（详见下文） |
 | `manifest.extra_files` 里列出的路径 | 文件直接收；目录**递归**收（跳过 `node_modules` 与点目录，深度上限 10） |
 
-**不在 require 闭包里、也没写进 `extra_files` 的文件一律不进包。** 这包括工程里的
-杂项（草稿、截图、临时配置）—— 归档内容因此是可解释的：闭包 + 入口 + 显式声明。
+**manifest 声明的资源**按 Operit ToolPkg 格式指南收集，构建时不用手动逐个写 `extra_files`：
+
+- `resources[].path`：文件原样收；目录递归收（保留 `.operit` 等点目录，跳过 `.git`、`node_modules`、`.opm_*` 与构建排除目录，符号链接会报错）。`key` 必须非空且唯一。
+- `wasm_modules[].path`：必须存在且以 `.wasm` 结尾。
+- `public_api`：必须是存在的文件。
+- `workflow_templates[].resource_key`：指向 `resources` 里的**文件**资源，内容必须是合法 JSON；`workspace_templates[].resource_key`：指向**目录**资源，目录里必须有 `.operit/config.json`。
+- `logo`：按 `resources[].key` 大小写不敏感匹配，必须是文件资源，支持 SVG / PNG / JPEG / WebP。
+
+资源声明有误或文件缺失时，构建在 `resources` 阶段失败并逐条列出原因。除以上四类外，工程里的杂项
+（草稿、截图、临时配置）不会进包——归档内容因此是可解释的：入口/闭包 + manifest 声明 + `extra_files`。
 
 ### 构建清单 manifest.opmbuild.json（可选）
 
@@ -134,6 +157,7 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 | `out_name` | string | 产物文件名（不含 `.toolpkg`），默认取项目根目录名 |
 | `out_dir` | string | 产物落盘目录（相对项目根或绝对路径）。**默认 `<项目根>/opmbuild`** |
 | `extra_files` | string[] | 额外强制进包的路径。文件直接收；目录**递归**收（跳过 `node_modules` 与点目录，深度上限 10） |
+| `tsc` | string | 显式指定 tsc 入口（相对项目根或绝对路径）；等价于命令行 `--tsc`，但命令行优先 |
 | `PACKINFO` | object | 生成市场审核用的 `PACKINFO`。仅 `{ "enable": true }` 时生成 |
 
 ```json
@@ -146,8 +170,8 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 }
 ```
 
-- **优先级**：命令行参数 > 本清单 > `manifest.json` 里的同名字段；
-- 文件不存在就用 `manifest.json` 里的，都没有就不打额外文件；
+- **优先级**：命令行参数 > 本清单；都没有时用默认值（例如 `out_name` 取项目目录名）；
+- 文件不存在就按默认值；`extra_files` 为空就不打额外文件；
 - 不是合法 JSON 会**明确报错**，不会静默忽略。
 
 产物默认落在 `<项目根>/opmbuild`，与 opm-operit 现在的默认值一致（它的 `out_dir` 也是这个语义）。
@@ -202,6 +226,9 @@ dependencies:
 manifest.json
 main.js
 ui/xxx/index.ui.js
+resources/**        # manifest.resources 声明的文件或目录资源
+modules/*.wasm      # manifest.wasm_modules 声明的模块
+src/api.ts          # manifest.public_api（若有）
 packages/*.js
 node_modules/<被引用到的包>/**/*.js
 node_modules/@serveryyswys/node.operit/dist/**/*.js
@@ -225,4 +252,3 @@ init / search / install / remove / manager / license / changelog / build / verif
 构建流水线移植自 [OperitPackageManager](https://github.com/yyswys-yjyj/OperitPackageManager)
 （同样以 GPL v3 发布）：`src/build/` 与 `src/commands/` 是逐字移植，只把 `Tools.*` 换成 `node:*`。
 逐文件的对应关系在 `NOTICE` 里列了。
-

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "api_version": "1.0.0",
+  "toolpkg_id": "com.serveryyswys.hello_toolpkg",
+  "version": "0.1.0",
+  "author": [
+    "serveryyswys"
+  ],
+  "main": "dist/main.js",
+  "display_name": {
+    "zh": "Hello 示例插件",
+    "en": "Hello Example Plugin",
+    "default": "Hello Example Plugin"
+  },
+  "description": {
+    "zh": "Operit ToolPkg API 1.0.0 示例：注册主侧边栏与工具箱入口、应用生命周期 hook 和 hello_demo 的 XML 渲染 hook。",
+    "en": "Operit ToolPkg API 1.0.0 example: a sidebar and toolbox entry, an app lifecycle hook, and an XML render hook for hello_demo.",
+    "default": "Operit ToolPkg API 1.0.0 example: a sidebar and toolbox entry, an app lifecycle hook, and an XML render hook for hello_demo."
+  },
+  "subpackages": []
+}

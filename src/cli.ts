@@ -20,7 +20,10 @@ import { runBuild, BuildReport } from './commands/build';
 import { simulateRegistration, simulateSubpackageMeta } from './commands/simulate';
 import { auditDependencies, installDependencies } from './lib/dependencies';
 import { describeVersions } from './lib/version';
-import { initProject } from './lib/init';
+import { initProject, defaultInitValues, validateInitValues } from './lib/init';
+import type { InitValues } from './lib/init';
+import { promptInitValues } from './lib/init-prompt';
+import { runInitTui } from './lib/init-tui';
 import { style, errorLabel, warnLabel, noteLabel, indent } from './lib/ui';
 
 const NAME = '@serveryyswys/opm';
@@ -40,16 +43,21 @@ function usage(): string {
     const cmd = (text: string): string => '  ' + style.cyan(text);
     const body = [
         style.bold('Usage'),
-        cmd('opm init [dir] [--no-install] [--overwrite]'),
-        '      Make a project buildable: add scripts.build and dependency declarations,',
-        '      generate a manifest.json skeleton, and add tsconfig.json for TypeScript',
-        '      projects. Installs dependencies unless --no-install.',
+        cmd('opm init [dir] [--tui] [--name <pkg>] [--id <toolpkg-id>] [--display-name <name>] [--author <name>]'),
+        '             [--no-input] [--no-install] [--overwrite]',
+        '      Copy the built-in hello template into the project and replace its package',
+        '      name, toolpkg id, display name and author. Asks for those values in a',
+        '      terminal; --tui opens a full-screen form, --no-input uses the defaults.',
+        '      Also adds scripts.build and dependencies, and installs them unless',
+        '      --no-install.',
         '',
-        cmd('opm build [dir] [--out <name>] [--out-dir <dir>] [--skip-compile] [--no-install]'),
+        cmd('opm build [dir] [--out <name>] [--out-dir <dir>] [--tsc <path>] [--skip-compile] [--no-install]'),
         '      Collect reachable modules, rewrite bare specifiers, reject unsupported',
-        '      dependencies, then write <dir>/opmbuild/<name>.toolpkg.',
+        '      dependencies, collect manifest resources, then write',
+        '      <dir>/opmbuild/<name>.toolpkg. --tsc runs that TypeScript compiler',
+        '      entry instead of resolving typescript from the project.',
         '',
-        cmd('opm verify [dir] [--skip-compile] [--no-install]'),
+        cmd('opm verify [dir] [--tsc <path>] [--skip-compile] [--no-install]'),
         '      Dry run of build: manifest fields, entries, dependencies, bare specifier',
         '      targets, assets and a static load simulation. Writes nothing, so it can',
         '      gate CI.',
@@ -69,17 +77,29 @@ function usage(): string {
 function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string> } {
     const positional: string[] = [];
     const flags = new Map<string, string>();
+    // 只有这些 flag 吃后面的一个 token；其余（--tui/--no-input/--overwrite 等）是开关，
+    // 不能把紧跟的位置参数（例如 `opm init --tui mydir` 的 mydir）当成它们的值。
+    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'author']);
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg.startsWith('--')) {
-            const name = arg.slice(2);
-            const next = argv[index + 1];
-            if (next !== undefined && !next.startsWith('--')) {
-                flags.set(name, next);
-                index += 1;
-            } else {
-                flags.set(name, 'true');
+            let name = arg.slice(2);
+            let value: string | undefined;
+            const equals = name.indexOf('=');
+            if (equals >= 0) {
+                value = name.slice(equals + 1);
+                name = name.slice(0, equals);
             }
+            if (value === undefined && valueFlags.has(name)) {
+                const next = argv[index + 1];
+                if (next !== undefined && !next.startsWith('--')) {
+                    value = next;
+                    index += 1;
+                } else {
+                    value = '';
+                }
+            }
+            flags.set(name, value === undefined ? 'true' : value);
         } else {
             positional.push(arg);
         }
@@ -113,6 +133,11 @@ function readBuildConfig(projectDir: string): Record<string, unknown> | null {
 /** 一条失败：error 行 + 悬停的细节行 */
 function printFailure(report: BuildReport): void {
     const lines = [errorLabel() + ' ' + report.message];
+    if (report.resourceErrors !== undefined) {
+        for (const item of report.resourceErrors) {
+            lines.push('  ' + item);
+        }
+    }
     if (report.violations !== undefined) {
         for (const item of report.violations) {
             lines.push('  ' + style.cyan(item.from) + style.gray(' -> ') + style.cyan(item.name) + ': ' + item.reason);
@@ -125,6 +150,18 @@ function printFailure(report: BuildReport): void {
         }
     }
     console.error(lines.join('\n'));
+}
+
+/** --tsc 优先于 manifest.opmbuild.json 的 tsc 键；`--tsc` 后面没给路径时传空串让编译器报错。 */
+function readTscOption(flags: Map<string, string>, config: Record<string, unknown>): string | undefined {
+    const fromFlag = flags.get('tsc');
+    if (fromFlag !== undefined) {
+        return fromFlag === 'true' ? '' : fromFlag;
+    }
+    if (typeof config.tsc === 'string') {
+        return config.tsc;
+    }
+    return undefined;
 }
 
 /** 动词标签：先补齐宽度再上色，避免转义序列参与对齐 */
@@ -147,10 +184,68 @@ async function main(argv: string[]): Promise<number> {
 
     if (command === 'init') {
         const projectDir = resolve(positional[0] === undefined ? process.cwd() : positional[0]);
+        const defaults = defaultInitValues(projectDir);
+        const valueFlags: Array<[string, keyof InitValues]> = [
+            ['name', 'packageName'],
+            ['id', 'toolpkgId'],
+            ['display-name', 'displayName'],
+            ['author', 'author']
+        ];
+        const given: InitValues = {
+            packageName: defaults.packageName,
+            toolpkgId: defaults.toolpkgId,
+            displayName: defaults.displayName,
+            author: defaults.author
+        };
+        for (const pair of valueFlags) {
+            const value = flags.get(pair[0]);
+            if (value !== undefined) given[pair[1]] = value;
+        }
+        const wantsTui = flags.has('tui');
+        const noInput = flags.has('no-input') || flags.has('yes');
+        const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+        if (wantsTui && noInput) {
+            console.error(errorLabel() + ' --tui cannot be combined with --no-input');
+            return 1;
+        }
+        if (wantsTui && !interactive) {
+            console.error(errorLabel() + ' --tui requires an interactive terminal');
+            return 1;
+        }
+
+        let values: InitValues = given;
+        if (wantsTui) {
+            const entered = await runInitTui(given);
+            if (entered === null) {
+                console.error(warnLabel() + ' init cancelled');
+                return 1;
+            }
+            values = entered;
+        } else if (!noInput && interactive) {
+            const entered = await promptInitValues(given);
+            if (entered === null) {
+                console.error(warnLabel() + ' init cancelled');
+                return 1;
+            }
+            values = entered;
+        } else if (!noInput && !interactive) {
+            console.log(noteLabel() + ' stdin is not a terminal; using default values');
+        }
+
+        const invalid = validateInitValues(values);
+        if (invalid.length > 0) {
+            console.error(errorLabel() + ' invalid init values');
+            for (const error of invalid) console.error(indent(error, '  '));
+            return 1;
+        }
         const result = initProject({
             projectDir,
             install: !flags.has('no-install'),
-            overwrite: flags.has('overwrite')
+            overwrite: flags.has('overwrite'),
+            packageName: values.packageName,
+            toolpkgId: values.toolpkgId,
+            displayName: values.displayName,
+            author: values.author
         });
 
         for (const item of result.created) {
@@ -215,6 +310,7 @@ async function main(argv: string[]): Promise<number> {
         const report = await runBuild({
             projectDir,
             skipCompile: flags.has('skip-compile') || config.skip_compile === true,
+            tscPath: readTscOption(flags, config),
             outName: flags.get('out') !== undefined ? flags.get('out') : (typeof config.out_name === 'string' ? config.out_name : undefined),
             outDir: flags.get('out-dir') !== undefined ? flags.get('out-dir') : (typeof config.out_dir === 'string' ? config.out_dir : undefined),
             extraFiles: Array.isArray(config.extra_files) ? config.extra_files as string[] : [],
@@ -248,6 +344,7 @@ async function main(argv: string[]): Promise<number> {
             projectDir,
             dryRun: true,
             skipCompile: flags.has('skip-compile') || config.skip_compile === true,
+            tscPath: readTscOption(flags, config),
             outName: flags.get('out') !== undefined ? flags.get('out') : (typeof config.out_name === 'string' ? config.out_name : undefined),
             outDir: flags.get('out-dir') !== undefined ? flags.get('out-dir') : (typeof config.out_dir === 'string' ? config.out_dir : undefined),
             extraFiles: Array.isArray(config.extra_files) ? config.extra_files as string[] : [],

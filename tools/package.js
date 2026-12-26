@@ -138,7 +138,7 @@ function main() {
         }
     }
     fs.mkdirSync(pkgDir, { recursive: true });
-    copyInto(root, pkgDir, ['dist', 'README.md', 'LICENSE', 'NOTICE']);
+    copyInto(root, pkgDir, ['dist', 'templates', 'README.md', 'LICENSE', 'NOTICE']);
 
     // 发布版 manifest：从源派生，删掉安装方不需要的字段。
     // 白名单挑选会在新增字段时静默丢失（author 就这么丢过一次）。
@@ -172,7 +172,12 @@ function main() {
         'package/package.json', 'package/README.md', 'package/LICENSE', 'package/NOTICE',
         'package/dist/cli.js', 'package/dist/index.js', 'package/dist/index.d.ts',
         'package/dist/commands/build.js', 'package/dist/build/packer.js',
-        'package/dist/lib/init.js', 'package/dist/lib/ui.js', 'package/dist/lib/zip.js'
+        'package/dist/build/resources.js',
+        'package/dist/lib/init.js', 'package/dist/lib/init-prompt.js', 'package/dist/lib/init-tui.js',
+        'package/dist/lib/ui.js', 'package/dist/lib/zip.js',
+        'package/templates/hello/manifest.json', 'package/templates/hello/package.json',
+        'package/templates/hello/tsconfig.json', 'package/templates/hello/src/main.ts',
+        'package/templates/hello/src/ui/hello.ui.ts', 'package/templates/hello/types/v100/toolpkg.d.ts'
     ];
     var missing = required.filter(function (name) { return entries.indexOf(name) < 0; });
     var leaked = entries.filter(function (name) {
