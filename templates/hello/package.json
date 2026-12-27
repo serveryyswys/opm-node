@@ -10,7 +10,7 @@
   },
   "devDependencies": {
     "@serveryyswys/node.operit": "^0.1.10",
-    "@serveryyswys/opm": "^0.1.8",
+    "@serveryyswys/opm": "^1.0.0",
     "typescript": "^7.1.2"
   }
 }

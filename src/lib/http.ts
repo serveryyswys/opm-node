@@ -1,5 +1,29 @@
 /** 统一的 HTTP 请求、错误信息与 SHA-256 计算。 */
 import { createHash } from 'node:crypto';
+import * as tls from 'node:tls';
+
+/**
+ * Node 默认只信任内置根证书。系统证书库里的根证书（企业代理、系统更新或本地 TLS 代理）
+ * 不会被 fetch 采用，Windows 上会表现为 `TypeError: fetch failed`（cause 为
+ * UNABLE_TO_VERIFY_LEAF_SIGNATURE）。Node 22.15+/24 提供系统证书 API，启动时并入默认信任库；
+ * 旧 Node 没有这些 API 时保持默认行为。
+ */
+function includeSystemCertificates(): void {
+    if (typeof tls.getCACertificates !== 'function' || typeof tls.setDefaultCACertificates !== 'function') return;
+    const current = tls.getCACertificates('default');
+    const system = tls.getCACertificates('system');
+    if (system.length === 0) return;
+    const seen = new Set(current);
+    const merged = current.slice();
+    for (const certificate of system) {
+        if (seen.has(certificate)) continue;
+        seen.add(certificate);
+        merged.push(certificate);
+    }
+    tls.setDefaultCACertificates(merged);
+}
+
+includeSystemCertificates();
 
 export class HttpError extends Error {
     readonly status: number;
@@ -23,6 +47,16 @@ export interface HttpOptions {
 
 export const USER_AGENT = '@serveryyswys/opm';
 
+function fetchFailureDetail(error: unknown): string {
+    if (!(error instanceof Error)) return String(error);
+    const cause = (error as Error & { cause?: unknown }).cause;
+    if (cause instanceof Error) {
+        const code = (cause as Error & { code?: string }).code;
+        return error.message + ' (' + (code ? code + ': ' : '') + cause.message + ')';
+    }
+    return error.message;
+}
+
 export async function httpRequest(url: string, options: HttpOptions = {}): Promise<Response> {
     const headers: Record<string, string> = { 'User-Agent': USER_AGENT, ...(options.headers || {}) };
     const init: RequestInit = {
@@ -31,7 +65,13 @@ export async function httpRequest(url: string, options: HttpOptions = {}): Promi
         signal: AbortSignal.timeout(options.timeoutMs === undefined ? 30000 : options.timeoutMs)
     };
     if (options.body !== undefined) init.body = options.body as unknown as RequestInit['body'];
-    return fetch(url, init);
+    try {
+        return await fetch(url, init);
+    } catch (error) {
+        const wrapped = new Error('request to ' + url + ' failed: ' + fetchFailureDetail(error));
+        (wrapped as Error & { cause?: unknown }).cause = error;
+        throw wrapped;
+    }
 }
 
 export async function responseText(response: Response): Promise<string> {

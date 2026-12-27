@@ -201,6 +201,127 @@ module.exports = async function (ctx) {
             equal(promptResult.title, 'from prompt', 'promptForm 返回输入值');
             equal(promptResult.description, 'desc', 'promptForm 保留默认值');
         }
+        // 27b. 长文本转义与外部编辑器（vim -> nano -> notepad，找不到时内联转义编辑）
+        var escapeSample = '第一行\n第二行\t"引号"\\反斜杠\r\n结束\x01';
+        equal(lib.encodeInlineText(escapeSample), '第一行\\n第二行\\t"引号"\\\\反斜杠\\r\\n结束\\u0001', 'encodeInlineText 编码换行、制表符、反斜杠与控制字符');
+        var decodedSample = lib.decodeInlineText(lib.encodeInlineText(escapeSample));
+        ok(decodedSample.ok === true && decodedSample.value === escapeSample, 'decodeInlineText 与 encodeInlineText 互为逆操作');
+        var decodedEscapes = lib.decodeInlineText('a\\nb\\tc\\rd\\\\e\\"f\\\'g\\u4f60');
+        ok(decodedEscapes.ok === true && decodedEscapes.value === 'a\nb\tc\rd\\e"f\'g你', 'decodeInlineText 识别常用转义和 Unicode 码点');
+        var badEscape = lib.decodeInlineText('bad\\x');
+        ok(badEscape.ok === false && badEscape.error.indexOf('invalid escape sequence') >= 0, 'decodeInlineText 拒绝未知转义', badEscape.ok ? '' : badEscape.error);
+        var badUnicode = lib.decodeInlineText('bad\\u12');
+        ok(badUnicode.ok === false && badUnicode.error.indexOf('\\u') >= 0, 'decodeInlineText 拒绝不完整 Unicode 转义');
+        var incompleteEscape = lib.decodeInlineText('bad\\');
+        ok(incompleteEscape.ok === false, 'decodeInlineText 拒绝末尾不完整转义');
+
+        if (process.platform === 'win32') {
+            var editorDir = path.join(TMP, 'editor-detect');
+            var vimDir = path.join(TMP, 'editor-vim');
+            var emptyDir = path.join(TMP, 'editor-empty');
+            fs.mkdirSync(editorDir, { recursive: true });
+            fs.mkdirSync(vimDir, { recursive: true });
+            fs.mkdirSync(emptyDir, { recursive: true });
+            fs.writeFileSync(path.join(editorDir, 'nano.EXE'), '');
+            fs.writeFileSync(path.join(editorDir, 'notepad.EXE'), '');
+            fs.writeFileSync(path.join(vimDir, 'vim.CMD'), '');
+            fs.writeFileSync(path.join(vimDir, 'nano.EXE'), '');
+            var foundEditor = lib.detectExternalEditor({ platform: 'win32', pathEnv: editorDir, pathExt: '.EXE' });
+            ok(foundEditor !== null && foundEditor.name === 'nano', 'detectExternalEditor 跳过不存在的 vim，选择 nano');
+            var vimEditor = lib.detectExternalEditor({ platform: 'win32', pathEnv: vimDir, pathExt: '.CMD;.EXE' });
+            ok(vimEditor !== null && vimEditor.name === 'vim', 'detectExternalEditor 优先选择 vim');
+            equal(lib.detectExternalEditor({ platform: 'win32', pathEnv: emptyDir, pathExt: '.EXE' }), null, 'detectExternalEditor 无候选时返回 null');
+
+            var editOkScript = path.join(TMP, 'fake-editor-ok.cmd');
+            fs.writeFileSync(editOkScript, '@echo off\r\necho edited>>"%~1"\r\n');
+            var editOk = lib.editTextInExternalEditor({ name: 'nano', path: editOkScript }, 'hello');
+            ok(editOk.ok === true && editOk.text.indexOf('hello') >= 0 && editOk.text.indexOf('edited') >= 0, 'editTextInExternalEditor 读取编辑器保存的临时文件', editOk.error || editOk.text);
+            var editFailScript = path.join(TMP, 'fake-editor-fail.cmd');
+            fs.writeFileSync(editFailScript, '@echo off\r\nexit /b 3\r\n');
+            var editFail = lib.editTextInExternalEditor({ name: 'nano', path: editFailScript }, 'hello');
+            ok(editFail.ok === false && editFail.text === 'hello' && (editFail.error || '').indexOf('3') >= 0, 'editTextInExternalEditor 在编辑器非零退出时保留原文并报错', editFail.error);
+        }
+
+        var multiFields = [{ key: 'detail', label: 'Detail', hint: 'full description', multiline: true }];
+        var pairEdit = makeTuiPair();
+        var editCalls = [];
+        var pendingEdit = lib.runFormTui('opm publish: package information', multiFields, { detail: 'old\nline' }, pairEdit.input, pairEdit.output, {
+            detect: function () { return { name: 'nano', path: 'C:/fake/nano' }; },
+            edit: function (editor, text) { editCalls.push({ name: editor.name, text: text }); return { ok: true, text: 'new line 1\nnew line 2\tend' }; }
+        });
+        await delay(40);
+        ok(pairEdit.text.indexOf('Ctrl+E: edit in nano') >= 0, 'TUI 多行字段显示 Ctrl+E 外部编辑器提示', pairEdit.text.slice(-300));
+        pairEdit.input.write('\x05');
+        await delay(60);
+        equal(editCalls.length, 1, 'Ctrl+E 调用外部编辑器');
+        equal(editCalls[0].text, 'old\nline', '外部编辑器收到解码后的多行原文');
+        ok(pairEdit.input.isRaw === true, '外部编辑器返回后恢复 raw mode');
+        pairEdit.input.write('\r');
+        var editFormResult = await withTimeout(pendingEdit, 3000);
+        equal(editFormResult.detail, 'new line 1\nnew line 2\tend', '外部编辑器的多行结果写回字段');
+
+        var pairNoEditor = makeTuiPair();
+        var pendingNoEditor = lib.runFormTui('inline multiline', multiFields, { detail: '' }, pairNoEditor.input, pairNoEditor.output, { detect: function () { return null; } });
+        await delay(30);
+        pairNoEditor.input.write('\x05');
+        await delay(40);
+        ok(pairNoEditor.text.indexOf('No vim, nano or notepad found') >= 0, '无外部编辑器时提示内联转义编辑', pairNoEditor.text.slice(-300));
+        pairNoEditor.input.write('bad\\x');
+        pairNoEditor.input.write('\r');
+        await delay(40);
+        ok(pairNoEditor.text.indexOf('invalid escape sequence') >= 0 && pairNoEditor.input.isRaw === true, '内联编辑输入非法转义时停留在 TUI 并显示错误', pairNoEditor.text.slice(-300));
+        pairNoEditor.input.write('\x03');
+        equal(await withTimeout(pendingNoEditor, 3000), null, '内联编辑非法转义后可以取消');
+
+        var pairInline = makeTuiPair();
+        var pendingInline = lib.runFormTui('inline multiline', multiFields, { detail: '' }, pairInline.input, pairInline.output, { detect: function () { return null; } });
+        await delay(30);
+        pairInline.input.write('line1\\nline2\\tend');
+        pairInline.input.write('\r');
+        var inlineResult = await withTimeout(pendingInline, 3000);
+        equal(inlineResult.detail, 'line1\nline2\tend', '无外部编辑器时内联 \\n、\\t 转义被解码');
+
+        var mpIn = new PassThrough();
+        var mpOut = new PassThrough();
+        var mpText = '';
+        mpOut.on('data', function (chunk) { mpText += chunk.toString(); });
+        var pendingMultiline = lib.promptForm('multiline', multiFields, { detail: 'a\nb' }, mpIn, mpOut);
+        await delay(30);
+        ok(mpText.indexOf('a\\nb') >= 0, 'promptForm 多行字段显示转义文本', mpText);
+        mpIn.write('bad\\x\n');
+        await delay(40);
+        ok(mpText.indexOf('invalid escape sequence') >= 0, 'promptForm 拒绝非法转义并重问', mpText);
+        mpIn.write('ok\\nline\n');
+        var multilinePromptResult = await withTimeout(pendingMultiline, 3000);
+        equal(multilinePromptResult.detail, 'ok\nline', 'promptForm 解码多行输入');
+
+        // 27c. zh-CN 下表单与发布字段/校验使用语言键
+        lib.setLocaleSetting('zh-CN');
+        equal(lib.t('publish.field.description'), '简介', 'zh-CN 发布字段标签为中文');
+        var zhErrors = lib.validatePackageFields({ title: '', description: '', detail: '', categoryId: 'other', allowPublicUpdates: true, changelog: '', minAppVer: '2.0.0', maxAppVer: '2.0.1' }, [{ id: 'other', name: '其他' }]);
+        ok(zhErrors.indexOf('标题不能为空') >= 0 && zhErrors.indexOf('简介不能为空') >= 0, 'zh-CN 发布校验错误为中文', zhErrors.join('; '));
+        var zhPair = makeTuiPair();
+        var pendingZh = lib.runFormTui('opm 发布：包信息', [
+            { key: 'title', label: lib.t('publish.field.title'), hint: lib.t('publish.field.titleHint'), validate: function (value) { return value.trim() === '' ? lib.t('publish.error.titleRequired') : null; } },
+            { key: 'description', label: lib.t('publish.field.description'), hint: lib.t('publish.field.descriptionHint'), multiline: true }
+        ], { title: '', description: '' }, zhPair.input, zhPair.output, { detect: function () { return { name: 'nano', path: 'C:/fake/nano' }; } });
+        await delay(30);
+        ok(zhPair.text.indexOf('Tab/上/下：切换字段') >= 0, 'zh-CN 下 TUI 底栏为中文', zhPair.text.slice(-300));
+        zhPair.input.write('\r');
+        await delay(40);
+        ok(zhPair.text.indexOf('错误：标题不能为空') >= 0, 'zh-CN 下 TUI 校验错误为中文', zhPair.text.slice(-300));
+        zhPair.input.write('\t');
+        await delay(40);
+        ok(zhPair.text.indexOf('Ctrl+E：用 nano 编辑') >= 0, 'zh-CN 下多行字段编辑器提示为中文', zhPair.text.slice(-400));
+        zhPair.input.write('\x1b');
+        equal(await withTimeout(pendingZh, 3000), null, 'zh-CN TUI Esc 取消');
+        lib.setLocaleSetting('en');
+
+        // httpRequest 连接失败时包含 URL 与底层 cause 摘要
+        var requestFailed = '';
+        try { await lib.httpRequest('http://127.0.0.1:1/'); } catch (e) { requestFailed = messageOf(e); }
+        ok(requestFailed.indexOf('request to http://127.0.0.1:1/ failed:') === 0, 'httpRequest 失败信息包含请求 URL 与底层原因', requestFailed);
+
         // 28. 本地 mock：OAuth broker、Operit 市场、GitHub Forge 与静态资产
         var mock = {
             requests: [], files: {}, uploadAssets: {}, uploads: [], releases: [], deletedAssets: [],
@@ -620,6 +741,97 @@ module.exports = async function (ctx) {
         ok(pick101 !== null && pick101.id === 'hello-v-1', '非法版本与 pending 版本被过滤');
         var assetFor201 = lib.marketAssetForVersion(resolvedHello, pick201);
         ok(assetFor201 !== null && assetFor201.sha256 === lib.sha256Hex(zip201), 'marketAssetForVersion 按 versionId 找到对应资产');
+        var zipService = zipOf(
+            { schema_version: 1, api_version: '1.0.0', toolpkg_id: 'com.operit.servicecard', version: '1.4.1', author: ['yyswys-yjyj'], main: 'main.js', display_name: '服务卡片' },
+            { 'main.js': 'module.exports = {};\n' }
+        );
+        mock.files['servicecard-1.4.1.toolpkg'] = zipService;
+        mock.staticEntries.push({
+            type: 'package', id: 'package-com-operit-servicecard-artifact-1-0-0', title: '服务卡片', description: '展示服务卡片的简介', detail: '服务卡片详情',
+            publisher: { login: 'yyswys-yjyj' }, author: { login: 'yyswys-yjyj' }, stateCode: 'approved',
+            artifact: { projectId: 'com-operit-servicecard', runtimePkg: 'com.operit.servicecard' },
+            latestVersion: { id: 'sc-v-1.4.1', version: '1.4.1', apiVersion: '1.0.0', stateCode: 'approved', runtimePackageId: 'com.operit.servicecard' },
+            versions: [{ id: 'sc-v-1.4.1', version: '1.4.1', apiVersion: '1.0.0', stateCode: 'approved', runtimePackageId: 'com.operit.servicecard' }],
+            assets: [{ id: 'sc-a-1', versionId: 'sc-v-1.4.1', kind: 'github_release_asset', url: base + '/files/servicecard-1.4.1.toolpkg', sha256: lib.sha256Hex(zipService) }]
+        });
+        mock.staticEntries.push({
+            type: 'package', id: 'title-alpha', title: '重复标题插件', description: '第一个 alpha 描述', detail: 'alpha detail widgets',
+            publisher: { login: 'alice' }, stateCode: 'approved',
+            artifact: { projectId: 'com-example-title-alpha', runtimePkg: 'com.example.title.alpha' },
+            versions: [{ id: 'title-alpha-v1', version: '1.0.0', apiVersion: '1.0.0', stateCode: 'approved' }]
+        });
+        mock.staticEntries.push({
+            type: 'package', id: 'title-beta', title: '重复标题插件', description: '第二个 beta 描述', detail: 'beta detail',
+            publisher: { login: 'bob' }, stateCode: 'approved',
+            artifact: { projectId: 'com-example-title-beta', runtimePkg: 'com.example.title.beta' },
+            versions: [{ id: 'title-beta-v1', version: '1.0.0', apiVersion: '1.0.0', stateCode: 'approved' }]
+        });
+        mock.staticEntries.push({
+            type: 'package', id: 'search-unique', title: 'Search Unique 独特插件', description: '包含 独特描述', detail: '这里是详情介绍，可搜索的独特词条 zebra',
+            publisher: { login: 'carol' }, author: { login: 'carol' }, stateCode: 'approved',
+            artifact: { projectId: 'com-example-search-unique', runtimePkg: 'com.example.search.unique' },
+            latestVersion: { id: 'su-v1', version: '2.3.4', apiVersion: '2.0.1', stateCode: 'approved' },
+            versions: [{ id: 'su-v1', version: '2.3.4', apiVersion: '2.0.1', stateCode: 'approved' }]
+        });
+        mock.staticEntries.push({
+            type: 'package', id: 'pending-hidden', title: 'Hidden Pending', description: 'needle hidden', detail: 'needle pending',
+            publisher: { login: 'mallory' }, stateCode: 'pending',
+            artifact: { projectId: 'pending-hidden', runtimePkg: 'com.example.hidden' },
+            versions: [{ id: 'hidden-v1', version: '1.0.0', apiVersion: '1.0.0', stateCode: 'pending' }]
+        });
+        var resolvedDotted = await lib.resolveMarketPackage('yyswys-yjyj', 'com.operit.servicecard');
+        equal(resolvedDotted.id, 'package-com-operit-servicecard-artifact-1-0-0', '按运行时包 id 的点写法解析市场条目');
+        var resolvedHyphen = await lib.resolveMarketPackage('yyswys-yjyj', 'com-operit-servicecard');
+        equal(resolvedHyphen.id, resolvedDotted.id, '连字符项目 id 与点写法解析到同一个市场条目');
+        var resolvedChinese = await lib.resolveMarketPackage('yyswys-yjyj', '服务卡片');
+        equal(resolvedChinese.id, resolvedDotted.id, '带作者时可以用中文标题解析');
+        var resolvedBareTitle = await lib.resolveMarketPackage(null, '服务卡片');
+        equal(resolvedBareTitle.id, resolvedDotted.id, '不带作者时唯一中文标题可以解析');
+        var resolvedBareDotted = await lib.resolveMarketPackage(null, 'com.operit.servicecard');
+        equal(resolvedBareDotted.id, resolvedDotted.id, '不带作者时点写法 id 可以解析');
+        var resolvedBareHyphen = await lib.resolveMarketPackage(null, 'com-operit-servicecard');
+        equal(resolvedBareHyphen.id, resolvedDotted.id, '不带作者时连字符 id 可以解析');
+        var resolvedBareEntryId = await lib.resolveMarketPackage(null, 'package-com-operit-servicecard-artifact-1-0-0');
+        equal(resolvedBareEntryId.id, resolvedDotted.id, '不带作者时完整市场条目 id 可以解析');
+        var ambiguousError = '';
+        try { await lib.resolveMarketPackage(null, '重复标题插件'); } catch (error) { ambiguousError = messageOf(error); }
+        ok(ambiguousError.indexOf('multiple packages match') >= 0 && ambiguousError.indexOf('@alice') >= 0 && ambiguousError.indexOf('@bob') >= 0, '无作者查询命中多个同名标题时拒绝安装并列出候选', ambiguousError);
+        var resolvedByAuthorTitle = await lib.resolveMarketPackage('alice', '重复标题插件');
+        equal(resolvedByAuthorTitle.id, 'title-alpha', '带作者时同名标题按作者唯一解析');
+        var missingBare = '';
+        try { await lib.resolveMarketPackage(null, '不存在的包'); } catch (error) { missingBare = messageOf(error); }
+        ok(missingBare.indexOf('package not found in the Operit market: 不存在的包') >= 0, '不带作者查询不到时给出包含包名的错误', missingBare);
+        var searchByTitle = await lib.searchMarket('Search Unique');
+        equal(searchByTitle.length, 1, 'search 按标题搜索');
+        equal(searchByTitle[0].id, 'search-unique', 'search 按标题命中的条目正确');
+        var searchByDescription = await lib.searchMarket('独特描述');
+        equal(searchByDescription.length, 1, 'search 按描述搜索');
+        equal(searchByDescription[0].id, 'search-unique', 'search 描述命中的条目正确');
+        var searchByDetail = await lib.searchMarket('zebra');
+        equal(searchByDetail.length, 1, 'search 按详情介绍搜索');
+        equal(searchByDetail[0].id, 'search-unique', 'search 详情命中的条目正确');
+        var searchByAuthor = await lib.searchMarket('carol');
+        equal(searchByAuthor.length, 1, 'search 按作者搜索');
+        equal(searchByAuthor[0].id, 'search-unique', 'search 作者命中的条目正确');
+        var searchByChineseTitle = await lib.searchMarket('独特插件');
+        equal(searchByChineseTitle.length, 1, 'search 支持中文包标题的部分匹配');
+        var searchByIdentifier = await lib.searchMarket('com.example.search.unique');
+        equal(searchByIdentifier.length, 1, 'search 支持点写法包标识');
+        var searchByMarketAuthor = await lib.searchMarket('yyswys-yjyj');
+        equal(searchByMarketAuthor.length, 1, 'search 按市场作者 login 搜索');
+        equal(searchByMarketAuthor[0].title, '服务卡片', 'search 按作者命中的中文包正确');
+        var searchMultiWord = await lib.searchMarket('Search zebra');
+        equal(searchMultiWord.length, 1, 'search 多个词要求全部命中（可跨标题与详情）');
+        var searchMultiChinese = await lib.searchMarket('重复 标题');
+        equal(searchMultiChinese.length, 2, 'search 多个中文词要求全部命中');
+        var searchPending = await lib.searchMarket('needle');
+        equal(searchPending.length, 0, 'search 不返回未批准（pending）条目');
+        var searchNone = await lib.searchMarket('nothing-matches-xyz');
+        equal(searchNone.length, 0, 'search 无结果返回空数组');
+        var searchLimited = await lib.searchMarket('重复标题插件', { limit: 1 });
+        equal(searchLimited.length, 1, 'searchMarket 支持 limit');
+        var searchAllDuplicates = await lib.searchMarket('重复标题插件');
+        equal(searchAllDuplicates.length, 2, 'search 同名标题返回所有匹配条目');
         // 31. publish：新建条目、上传 GitHub Forge、更新版本、替换同名资产与 patch
         var pubProj = path.join(TMP, 'publish-project');
         fs.mkdirSync(path.join(pubProj, 'opmbuild'), { recursive: true });
@@ -952,9 +1164,20 @@ module.exports = async function (ctx) {
         equal(instEnv.version, '1.0.0', '默认 host API 版本取 OPERIT_API_VERSION');
         equal(instEnv.apiVersion, '1.0.0', '环境变量 host API 1.0.1 选择 1.0.0');
 
+        var bareSpec = lib.parseInstallSpec(' 服务卡片 ');
+        equal(bareSpec.author, null, 'parseInstallSpec 接受不带作者的包名');
+        equal(bareSpec.packageName, '服务卡片', '裸包名保留中文标题并去掉两端空白');
+        var spacedSpec = lib.parseInstallSpec('ToolpkgDev IDE');
+        equal(spacedSpec.packageName, 'ToolpkgDev IDE', '裸包名可以是带空格的标题');
+        var qualifiedSpec = lib.parseInstallSpec('@marketowner/com.operit.servicecard');
+        equal(qualifiedSpec.author, 'marketowner', 'parseInstallSpec 保留 @作者');
+        equal(qualifiedSpec.packageName, 'com.operit.servicecard', 'parseInstallSpec 保留点写法包名');
         var badSpecError = '';
-        try { lib.parseInstallSpec('hello'); } catch (error) { badSpecError = messageOf(error); }
-        ok(badSpecError.indexOf('package spec must look like @author/package: hello') >= 0, 'parseInstallSpec 拒绝不符合 @作者/包 的 spec', badSpecError);
+        try { lib.parseInstallSpec('@marketowner'); } catch (error) { badSpecError = messageOf(error); }
+        ok(badSpecError.indexOf('package spec must look like @author/package or a package name: @marketowner') >= 0, 'parseInstallSpec 拒绝缺少包名的 @作者 写法', badSpecError);
+        var pathSpecError = '';
+        try { lib.parseInstallSpec('some/dir'); } catch (error) { pathSpecError = messageOf(error); }
+        ok(pathSpecError.indexOf('package spec must look like') >= 0, 'parseInstallSpec 拒绝路径形式的裸包名', pathSpecError);
         // 36. uninstall 与 CLI install/i/uninstall 接线
         var uninst = lib.uninstallMarketPackage(installProj, '@devauthor/com.example.hello');
         ok(uninst.ok && uninst.removed && uninst.name === '@devauthor/com.example.hello', 'uninstall 移除已安装包');
@@ -991,11 +1214,35 @@ module.exports = async function (ctx) {
         ok(!fs.existsSync(path.join(cliProj, 'node_modules', '@devauthor', 'com.example.hello')), 'CLI uninstall 删除安装目录');
         equal(Object.keys(lib.readOperitPackageFile(cliProj).packages).length, 0, 'CLI uninstall 清空 operit-package.json 记录');
 
+        var cliBare = await runCli(['i', '服务卡片', '--host-api-version', '1.0.0'], cliProj);
+        ok(cliBare.status === 0, 'CLI opm i 支持不带作者的中文标题', cliBare.stderr || cliBare.stdout);
+        ok(fs.existsSync(path.join(cliProj, 'node_modules', '@yyswys-yjyj', 'com.operit.servicecard', 'manifest.json')), 'CLI 裸标题安装到 node_modules/@作者/toolpkg_id');
+        var scRec = lib.readOperitPackageFile(cliProj).packages['@yyswys-yjyj/com.operit.servicecard'];
+        ok(scRec !== undefined, 'CLI 裸标题安装写入 operit-package.json');
+        equal(scRec.version, '1.4.1', 'CLI 裸标题安装记录版本');
+        equal(scRec.spec, '@yyswys-yjyj/com.operit.servicecard', '裸标题安装后记录稳定的市场作者/运行时 id');
+        var cliBareDotted = await runCli(['i', 'com.operit.servicecard', '--host-api-version', '1.0.0'], cliProj);
+        ok(cliBareDotted.status === 0 && cliBareDotted.stdout.indexOf('up to date') >= 0, 'CLI opm i 支持不带作者的点写法 id 并识别已是最新', cliBareDotted.stderr || cliBareDotted.stdout);
+        var cliAmbiguous = await runCli(['i', '重复标题插件'], cliProj);
+        equal(cliAmbiguous.status, 1, 'CLI 裸标题不唯一时拒绝安装');
+        ok((cliAmbiguous.stderr || '').indexOf('multiple packages match') >= 0 && (cliAmbiguous.stderr || '').indexOf('@alice') >= 0 && (cliAmbiguous.stderr || '').indexOf('@bob') >= 0, 'CLI 裸标题歧义错误列出候选作者', cliAmbiguous.stderr);
+        var cliSearch = await runCli(['search', 'zebra'], cliProj);
+        ok(cliSearch.status === 0 && cliSearch.stdout.indexOf('Search Unique 独特插件') >= 0 && cliSearch.stdout.indexOf('@carol') >= 0 && cliSearch.stdout.indexOf('id: search-unique') >= 0, 'CLI opm search 从详情搜索并展示包信息', cliSearch.stdout + cliSearch.stderr);
+        var cliSearchNone = await runCli(['search', 'needle'], cliProj);
+        ok(cliSearchNone.status === 0 && cliSearchNone.stdout.indexOf('No packages matched') >= 0, 'CLI opm search 无结果时退出 0 并提示', cliSearchNone.stdout + cliSearchNone.stderr);
+        var cliSearchLimit = await runCli(['search', '重复标题插件', '--limit', '1'], cliProj);
+        ok(cliSearchLimit.status === 0 && cliSearchLimit.stdout.indexOf('Found 1 package(s)') >= 0 && cliSearchLimit.stdout.split('id: ').length === 2, 'CLI opm search --limit 限制结果数量', cliSearchLimit.stdout + cliSearchLimit.stderr);
+        var cliSearchBadLimit = await runCli(['search', 'zebra', '--limit', '0'], cliProj);
+        equal(cliSearchBadLimit.status, 1, 'CLI opm search --limit 0 退出 1');
+        ok((cliSearchBadLimit.stderr || '').indexOf('positive integer') >= 0, 'CLI opm search --limit 非法时提示正整数', cliSearchBadLimit.stderr);
+        var cliSearchNoQuery = await runCli(['search'], cliProj);
+        equal(cliSearchNoQuery.status, 1, 'CLI opm search 缺少关键词时退出 1');
+        ok((cliSearchNoQuery.stderr || '').indexOf('Usage: opm search') >= 0, 'CLI opm search 缺少关键词时显示用法', cliSearchNoQuery.stderr);
         var cliConflict = await runCli(['publish', pubProj, '--local', '--no-input'], pubProj);
         equal(cliConflict.status, 1, 'CLI publish --local --no-input 冲突退出 1');
         ok((cliConflict.stderr || '').indexOf('--local cannot be combined with --no-input') >= 0, 'CLI publish --local --no-input 报冲突原因', cliConflict.stderr);
         var cliHelp = await runCli(['--help'], cliProj);
-        ok(cliHelp.status === 0 && ['login', 'whoami', 'locale', 'publish', 'editpackage', 'unpublish', 'install', 'uninstall'].every(function (name) { return cliHelp.stdout.indexOf(name) >= 0; }), 'CLI help 列出全部新命令', cliHelp.stdout.slice(0, 800));
+        ok(cliHelp.status === 0 && ['login', 'whoami', 'locale', 'publish', 'editpackage', 'unpublish', 'install', 'uninstall', 'search'].every(function (name) { return cliHelp.stdout.indexOf(name) >= 0; }), 'CLI help 列出全部新命令', cliHelp.stdout.slice(0, 800));
 
 
 

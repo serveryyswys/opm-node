@@ -402,9 +402,7 @@ async function run() {
         ok(mainText.indexOf('Hello ToolPkg') < 0, 'TS 源码无旧显示名');
         ok(mainText.indexOf('Demo \\"Quoted\\" Plugin') >= 0, '模板字符串里的显示名被转义');
         ok(mainText.indexOf('Demo "Quoted" Plugin') >= 0, '模板注释里的显示名保持原样');
-        var lock = JSON.parse(fs.readFileSync(path.join(initA, 'package-lock.json'), 'utf8'));
-        equal(lock.name, 'demo-plugin', 'package-lock 顶层 name 被替换');
-        equal(lock.packages[''].name, 'demo-plugin', 'package-lock 根包 name 被替换');
+        ok(!fs.existsSync(path.join(initA, 'package-lock.json')), '模板不带过期 lock，package-lock 由 npm install 生成');
         var readmeA = fs.readFileSync(path.join(initA, 'README.md'), 'utf8');
         ok(readmeA.indexOf('operit-plugin-example') < 0 && readmeA.indexOf('Hello Example Plugin') < 0, 'README 里的示例词被替换');
         ok(fs.existsSync(path.join(initA, 'types', 'v100+', 'toolpkg.d.ts')), '默认 api_version 复制 v100+ 类型');

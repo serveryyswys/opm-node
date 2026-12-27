@@ -90,32 +90,44 @@ function mergeDefined(base: PackageFields, overlay: Partial<PackageFields> | und
     return merged;
 }
 
+function semverError(value: string): string | null {
+    try { compareVersions(value, '0.0.0'); return null; }
+    catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        const invalid = /^invalid semantic version: (.*)$/.exec(message);
+        return invalid === null ? message : t('publish.error.semver', { value: invalid[1] });
+    }
+}
+
 export function validatePackageFields(fields: PackageFields, categories: MarketManifestCategory[]): string[] {
     const errors: string[] = [];
-    if (fields.title.trim() === '') errors.push('title is required');
-    if (fields.description.trim() === '') errors.push('description is required');
-    if (fields.detail.trim() === '') errors.push('detail is required');
+    if (fields.title.trim() === '') errors.push(t('publish.error.titleRequired'));
+    if (fields.description.trim() === '') errors.push(t('publish.error.descriptionRequired'));
+    if (fields.detail.trim() === '') errors.push(t('publish.error.detailRequired'));
     const categoryIds = categories.map(category => category.id);
-    if (categoryIds.length > 0 && categoryIds.indexOf(fields.categoryId) < 0) errors.push('unknown category: ' + fields.categoryId + ' (available: ' + categoryIds.join(', ') + ')');
-    try { if (compareVersions(fields.minAppVer, fields.maxAppVer) > 0) errors.push('minAppVer must not be greater than maxAppVer'); }
-    catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
+    if (categoryIds.length > 0 && categoryIds.indexOf(fields.categoryId) < 0) errors.push(t('publish.error.unknownCategory', { categoryId: fields.categoryId, available: categoryIds.join(', ') }));
+    const minError = semverError(fields.minAppVer);
+    const maxError = semverError(fields.maxAppVer);
+    if (minError !== null) errors.push(minError);
+    else if (maxError !== null) errors.push(maxError);
+    else if (compareVersions(fields.minAppVer, fields.maxAppVer) > 0) errors.push(t('publish.error.minGreaterMax'));
     return errors;
 }
 
 function fieldDefinitions(fields: PackageFields, categories: MarketManifestCategory[], mode: 'publish' | 'edit'): FormField[] {
     const categoryIds = categories.map(category => category.id);
     const definitions: FormField[] = [
-        { key: 'title', label: 'Title', hint: 'package title shown in the market', validate: value => value.trim() === '' ? 'title is required' : null },
-        { key: 'description', label: 'Description', hint: 'short summary', validate: value => value.trim() === '' ? 'description is required' : null },
-        { key: 'detail', label: 'Detail', hint: 'full package description', validate: value => value.trim() === '' ? 'detail is required' : null },
-        { key: 'categoryId', label: 'Category id', hint: categoryIds.length > 0 ? 'one of: ' + categoryIds.join(', ') : 'category id from the market', validate: value => categoryIds.length > 0 && categoryIds.indexOf(value.trim()) < 0 ? 'unknown category: ' + value : null },
-        { key: 'allowPublicUpdates', label: 'Allow public updates (true/false)', hint: 'whether others may submit new versions', validate: value => /^(true|false)$/i.test(value.trim()) ? null : 'use true or false' }
+        { key: 'title', label: t('publish.field.title'), hint: t('publish.field.titleHint'), validate: value => value.trim() === '' ? t('publish.error.titleRequired') : null },
+        { key: 'description', label: t('publish.field.description'), hint: t('publish.field.descriptionHint'), multiline: true, validate: value => value.trim() === '' ? t('publish.error.descriptionRequired') : null },
+        { key: 'detail', label: t('publish.field.detail'), hint: t('publish.field.detailHint'), multiline: true, validate: value => value.trim() === '' ? t('publish.error.detailRequired') : null },
+        { key: 'categoryId', label: t('publish.field.categoryId'), hint: categoryIds.length > 0 ? t('publish.field.categoryHint', { ids: categoryIds.join(', ') }) : t('publish.field.categoryHintEmpty'), validate: value => categoryIds.length > 0 && categoryIds.indexOf(value.trim()) < 0 ? t('publish.error.unknownCategory', { categoryId: value, available: categoryIds.join(', ') }) : null },
+        { key: 'allowPublicUpdates', label: t('publish.field.allowPublicUpdates'), hint: t('publish.field.allowPublicUpdatesHint'), validate: value => /^(true|false)$/i.test(value.trim()) ? null : t('publish.error.allowPublicUpdates') }
     ];
     if (mode === 'publish') {
         definitions.push(
-            { key: 'changelog', label: 'Changelog', hint: 'optional; shown with this version', validate: () => null },
-            { key: 'minAppVer', label: 'Minimum Operit app version', hint: 'semantic version, for example 2.0.0', validate: value => { try { compareVersions(value, '0.0.0'); return null; } catch (e) { return e instanceof Error ? e.message : String(e); } } },
-            { key: 'maxAppVer', label: 'Maximum Operit app version', hint: 'semantic version, for example 2.99.99', validate: value => { try { compareVersions(value, '0.0.0'); return null; } catch (e) { return e instanceof Error ? e.message : String(e); } } }
+            { key: 'changelog', label: t('publish.field.changelog'), hint: t('publish.field.changelogHint'), validate: () => null },
+            { key: 'minAppVer', label: t('publish.field.minAppVer'), hint: t('publish.field.minAppVerHint'), validate: value => semverError(value) },
+            { key: 'maxAppVer', label: t('publish.field.maxAppVer'), hint: t('publish.field.maxAppVerHint'), validate: value => semverError(value) }
         );
     }
     void fields;
@@ -148,7 +160,7 @@ function say(line: string): void { process.stdout.write(line + '\n'); }
 async function fillForm(mode: 'publish' | 'edit', fields: PackageFields, categories: MarketManifestCategory[], options: { interactive?: boolean; tui?: boolean }): Promise<PackageFields | null> {
     if (options.interactive !== true && options.tui !== true) return fields;
     const definitions = fieldDefinitions(fields, categories, mode);
-    const title = mode === 'publish' ? 'opm publish: package information' : 'opm editpackage: package information';
+    const title = mode === 'publish' ? t('publish.title') : t('publish.editTitle');
     const values = options.tui === true
         ? await runFormTui(title, definitions, formStrings(fields))
         : await promptForm(title, definitions, formStrings(fields));
@@ -168,7 +180,7 @@ export async function publishProject(options: PublishOptions): Promise<PublishOu
     const version = manifest.version.trim();
     const apiVersion = manifestApiVersion(manifest);
     const artifact = artifactPath(projectDir, manifest);
-    if (!existsSync(artifact)) throw new Error('artifact not found: ' + artifact + '. Run `opm build` first.');
+    if (!existsSync(artifact)) throw new Error(t('publish.error.artifactMissing', { path: artifact }));
     const state = readLocalState(projectDir);
     const credentials = options.local === true ? null : requireCredentials();
     const session = options.local === true ? null : await ensureMarketSession();
@@ -186,12 +198,12 @@ export async function publishProject(options: PublishOptions): Promise<PublishOu
         say(t('publish.draft', { path: localStatePath(projectDir), fields: JSON.stringify(state.draft) }));
     }
     defaults = mergeDefined(defaults, options.overrides);
-    say('Package: ' + manifest.toolpkg_id + ' ' + version + ' (ToolPkg API ' + apiVersion + '); artifact: ' + artifact);
+    say(t('publish.package', { id: manifest.toolpkg_id, version: version, apiVersion: apiVersion, artifact: artifact }));
     const filled = await fillForm('publish', defaults, categories, options);
     if (filled === null) return { ok: false, cancelled: true };
     const fields: PackageFields = { ...filled, title: filled.title.trim(), description: filled.description.trim(), detail: filled.detail.trim(), categoryId: filled.categoryId.trim() };
     const errors = validatePackageFields(fields, categories);
-    if (errors.length > 0) throw new Error('invalid package information: ' + errors.join('; '));
+    if (errors.length > 0) throw new Error(t('publish.error.invalid', { errors: errors.join('; ') }));
     if (options.local === true) {
         state.draft = { ...fields, savedAt: new Date().toISOString() };
         writeLocalState(projectDir, state);
@@ -217,7 +229,7 @@ export async function publishProject(options: PublishOptions): Promise<PublishOu
         const response = await publishMarketEntry(session.session, request);
         entryId = response.entryId || (response.item && response.item.id) || (response.entry && response.entry.id) || '';
         versionId = response.versionId || (response.entry && response.entry.latestVersion && response.entry.latestVersion.id) || (response.item && response.item.latestVersion && response.item.latestVersion.id) || '';
-        if (entryId === '') throw new Error('the Operit market publish response did not include an entry id');
+        if (entryId === '') throw new Error(t('publish.error.entryIdMissing'));
     } else {
         const patch: MarketEntryPatch = {};
         if (fields.title !== (existing.title || '')) patch.title = fields.title;
@@ -274,7 +286,7 @@ export async function editPackage(options: EditOptions): Promise<EditOutcome> {
         categoryId: filled.categoryId.trim(), allowPublicUpdates: filled.allowPublicUpdates
     };
     const errors = validatePackageFields({ ...filled, ...metadata }, categories);
-    if (errors.length > 0) throw new Error('invalid package information: ' + errors.join('; '));
+    if (errors.length > 0) throw new Error(t('publish.error.invalid', { errors: errors.join('; ') }));
     if (local) {
         state.draft = { ...(state.draft || {}), ...metadata, savedAt: new Date().toISOString() };
         if (state.entryId === undefined && options.entryId !== undefined) state.entryId = options.entryId;
@@ -305,7 +317,7 @@ export async function unpublishProject(options: UnpublishOptions): Promise<Unpub
     const existing = await findOwnedEntry(session.session, manifest.toolpkg_id, options.entryId || state.entryId);
     if (existing === null) throw new Error(t('edit.notFound'));
     if (options.yes !== true) {
-        if (options.interactive !== true) throw new Error('refusing to unpublish without --yes or an interactive terminal');
+        if (options.interactive !== true) throw new Error(t('unpublish.error.noYes'));
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
         let answer: string;
         try { answer = await rl.question(t('unpublish.confirm', { title: existing.title || existing.id, entryId: existing.id })); }

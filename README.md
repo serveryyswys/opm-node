@@ -166,12 +166,14 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 
 ```bash
 opm locale                     # 显示当前语言
-opm locale set zh-CN           # en / zh-CN / auto；auto（或 FollowSystem 等别名）跟随系统语言
+opm locale set zh-CN           # en / zh-CN / auto；auto（或 FollowSystem 等别名）跟随系统语言；zh_cn、zh-Hans 等写法会归一化
 opm login                      # 通过浏览器完成 Operit 开发者 GitHub 登录
 opm whoami                     # 输出当前登录的 GitHub 登录名；未登录时退出 1
 ```
 
 配置在 `$OPM_HOME/config.json`（`OPM_HOME` 未设置时为 `~/.opm`）。`opm login` 走 Operit 的 GitHub OAuth broker，登录后再换取市场开发者会话。GitHub token 与市场会话一起用 AES-256-GCM 加密写入 `$OPM_HOME/credentials.enc.json`（权限 0600），明文不落盘；主密钥由系统保管：Windows DPAPI（当前用户）、macOS Keychain、Linux `secret-tool`（没有 `secret-tool` 时写 0600 的 `master.key`）。`OPM_MASTER_KEY` 只用于测试或受控 CI。
+
+`publish` / `editpackage` 的交互提示、字段标签、校验错误和 TUI 底栏都会按 `opm locale` 选择的语言显示（当前内置 `en` 与 `zh-CN`）。在支持的 Node 版本上，HTTPS 请求会合并 Node 自带与操作系统的根证书；TLS 或连接失败时错误会带上请求 URL 与底层原因，例如 `request to https://... failed: fetch failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE: ...)`。
 
 ### 发布与编辑
 
@@ -185,6 +187,7 @@ opm unpublish [目录] --yes     # 下架；不加 --yes 时在终端确认
 ```
 
 - `publish` 读取 manifest 的 `version`，在 `opmbuild/<toolpkg_id>.<version>.toolpkg` 找构建产物；没构建会提示先 `opm build`。交互表单填写 title、description、detail、category、allowPublicUpdates、changelog、minAppVer、maxAppVer；这些字段也能用命令行参数（`--title`、`--description`、`--detail`、`--category`、`--allow-public-updates true|false`、`--changelog`、`--min-app-ver`、`--max-app-ver`）给出。`--no-input` 用默认值/已给参数，适合 CI。
+- TUI 中 `description` 与 `detail` 是多行字段：按 `Ctrl+E` 把当前文本交给外部编辑器，按 vim → nano → notepad 的顺序查找 PATH 中第一个可用的编辑器。三者都没有时留在 TUI 内联编辑，输入按转义解析：`\n` 换行、`\t` 制表符、`\r` 回车、`\\` 反斜杠、`\"`、`\'`、`\uXXXX`；非法或不完整的转义会报错并要求修正。行式交互（非 `--tui`）的多行字段同样显示和解码这些转义。
 - 在线发布会把包上传成 GitHub `OperitForge` 仓库的 Release 资产（tag `package-<归一化 id>-v<version>`，资产 `<归一化 id>-v<version>.toolpkg`），再向 Operit 市场登记新条目或提交新版本；同一版本重建会替换 Release 里同名资产并提交一次新版本记录。成功后清掉本地草稿并记录 `lastPublished`。
 - `.opm/state.json` 保存上次发行版（`lastPublished`）和本地草稿（`draft`）。`--local` 只写草稿；下一次 `publish` / `editpackage` 的交互表单或 TUI 会把上次发行版/草稿作为默认值展示，仍需走交互确认。`--local` 不能和 `--no-input` 一起用。
 - `editpackage` 只改 title、description、detail、categoryId、allowPublicUpdates；`version`、`toolpkg_id`、`api_version`、产物等不可在这里改，要发新版本请改 manifest 版本后重新 `opm build && opm publish`。
@@ -194,12 +197,15 @@ opm unpublish [目录] --yes     # 下架；不加 --yes 时在终端确认
 
 ```bash
 opm install [目录] @市场作者/包名     # 可简写 opm i
+opm i [目录] 包名                      # 不带作者：标题或包 id 在市场中唯一时可直接装
 opm i [目录]                          # 不带包名：检查 operit-package.json 里所有包并更新
 opm install @市场作者/包名 --host-api-version 1.2.0
 opm uninstall [目录] @作者/toolpkg_id
+opm search <关键词> [--limit <数量>]   # 搜索标题、描述、详情、包 id 与作者
 ```
 
-- `install` 不需要登录。按市场作者名和包名在 Operit 市场解析条目，从该条目的版本里选满足宿主 ToolPkg API 版本的最高版本（`宿主版本 >= 版本要求的 api_version`，按 semver 比较）。宿主版本用 `--host-api-version` 或 `OPERIT_API_VERSION` 指定；都没给时用内置 SDK 支持的最新版本 `2.0.1`。无兼容版本时跳过并说明。
+- `install` 不需要登录。包名可以写市场标题（例如 `服务卡片`）、`toolpkg_id`（`com.operit.servicecard`）、项目簇 id（`com-operit-servicecard`）或市场条目 id；点写法与连字符写法等价。带 `@作者/包名` 时只在市场作者名下匹配；不带作者时若只有一个包匹配（标题或任一 id）就安装，多个匹配会列出候选并拒绝，要求改用 `@作者/包名`。`opm search` 同样按标题、描述、详情介绍、包 id 与作者搜索，多个词需全部命中；默认显示全部，可用 `--limit` 限制条数。
+- 解析到条目后，从该条目的版本里选满足宿主 ToolPkg API 版本的最高版本（`宿主版本 >= 版本要求的 api_version`，按 semver 比较）。宿主版本用 `--host-api-version` 或 `OPERIT_API_VERSION` 指定；都没给时用内置 SDK 支持的最新版本 `2.0.1`。无兼容版本时跳过并说明。
 - 下载后先校验资产的 SHA-256，再解包到 `node_modules/@<作者>/<toolpkg_id>`。作者优先取归档 `manifest.author` 的第一个非空值，没有才用市场作者；`toolpkg_id` 取归档 manifest。包名/作用域只做 npm 合法化（小写，非法字符换成 `-`）。会跳过归档里的 `package.json`，重新生成带 `main`、`version` 和 `operit` 元数据的 `package.json` 供工程依赖使用。
 - 已安装清单写在工程根的 `operit-package.json`（`schemaVersion: 1`、`packages`），不写 `package-lock.json`。`opm i` 每次都会重新向市场比较版本，只有云端更高才重新下载；同一版本或本地更新则显示已是最新。解包后还会用归档里的 `api_version` 再校验一次兼容性。
 - `uninstall` 删除 `node_modules/<安装名>` 和 `operit-package.json` 里的记录。这里的安装名是 `@<manifest 作者>/<toolpkg_id>`，不一定等于市场作者名。

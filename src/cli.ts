@@ -31,6 +31,7 @@ import { loginOperitDeveloper, requireCredentials } from './lib/auth';
 import { publishProject, editPackage, unpublishProject } from './lib/publish';
 import type { PackageFields } from './lib/publish';
 import { installMarketPackage, installAllMarketPackages, uninstallMarketPackage } from './lib/install';
+import { searchMarket, marketEntryLogin, marketEntryVersion } from './lib/market';
 
 const NAME = '@serveryyswys/opm';
 const NODE_OPERIT = '@serveryyswys/node.operit';
@@ -115,12 +116,21 @@ function usage(): string {
         '      Withdraw the package from the Operit market. Asks for confirmation in a',
         '      terminal; --yes skips the prompt.',
         '',
-        cmd('opm install | i [dir] [@author/package] [--host-api-version <semver>]'),
+        cmd('opm install | i [dir] [@author/package | package] [--host-api-version <semver>]'),
         '      Download a market package, check that its ToolPkg API version is',
         '      satisfied by the host version (default: latest supported, or',
         '      OPERIT_API_VERSION), extract it into node_modules/@author/toolpkg_id',
-        '      and record it in operit-package.json. With no spec, compare and update',
-        '      every recorded package. No login is required.',
+        '      and record it in operit-package.json. A package may be given as',
+        '      @author/title-or-id or as a title/id with the author, and as a unique',
+        '      title/id without an author. Dotted runtime ids (com.operit.example)',
+        '      and hyphenated project ids name the same package. With no spec,',
+        '      compare and update every recorded package. A lone non-@ argument',
+        '      that is not an existing directory or a path is treated as a package',
+        '      query. No login is required.',
+        '',
+        cmd('opm search <query> [--limit <count>]'),
+        '      Search approved Operit market packages by title, description, detail,',
+        '      author and package id. All words in the query must match.',
         '',
         cmd('opm uninstall [dir] @author/package'),
         '      Remove an installed market package and its operit-package.json entry.',
@@ -142,7 +152,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     const flags = new Map<string, string>();
     // 只有这些 flag 吃后面的一个 token；其余（--tui/--no-input/--overwrite 等）是开关，
     // 不能把紧跟的位置参数（例如 `opm init --tui mydir` 的 mydir）当成它们的值。
-    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'license', 'logo', 'manifest-fields', 'title', 'detail', 'category', 'allow-public-updates', 'changelog', 'min-app-ver', 'max-app-ver', 'entry-id', 'host-api-version']);
+    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'license', 'logo', 'manifest-fields', 'title', 'detail', 'category', 'allow-public-updates', 'changelog', 'min-app-ver', 'max-app-ver', 'entry-id', 'host-api-version', 'limit']);
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg.startsWith('--')) {
@@ -479,12 +489,67 @@ async function main(argv: string[]): Promise<number> {
         return outcome.ok ? 0 : 1;
     }
 
+    if (command === 'search') {
+        const query = positional.join(' ').trim();
+        if (query === '') {
+            console.error(errorLabel() + ' ' + t('search.usage'));
+            return 1;
+        }
+        const limitFlag = flags.get('limit');
+        let limit: number | undefined = undefined;
+        if (limitFlag !== undefined) {
+            const parsedLimit = /^[1-9]\d*$/.test(limitFlag) ? Number(limitFlag) : NaN;
+            if (!Number.isSafeInteger(parsedLimit)) {
+                console.error(errorLabel() + ' ' + t('search.invalidLimit', { value: limitFlag }));
+                return 1;
+            }
+            limit = parsedLimit;
+        }
+        const results = await searchMarket(query, { limit: limit });
+        if (results.length === 0) {
+            console.log(t('search.none', { query: query }));
+            return 0;
+        }
+        console.log(t('search.found', { count: results.length, query: query }));
+        for (const entry of results) {
+            const version = marketEntryVersion(entry);
+            const versionText = version === null ? '' : ' ' + version.version;
+            const apiVersion = version !== null && typeof version.apiVersion === 'string' && version.apiVersion !== '' ? version.apiVersion : '1.0.0';
+            console.log('');
+            console.log(style.bold(entry.title || entry.id) + style.cyan(' @' + marketEntryLogin(entry)) + versionText + style.gray('  ToolPkg API ' + apiVersion));
+            console.log('  ' + style.gray('id: ' + entry.id));
+            const summary = (entry.description || entry.detail || '').replace(/\s+/g, ' ').trim();
+            if (summary !== '') console.log('  ' + (summary.length > 200 ? summary.slice(0, 197) + '...' : summary));
+        }
+        return 0;
+    }
+
     if (command === 'install' || command === 'i') {
+        const tokens = positional.slice();
         let projectArg: string | undefined = undefined;
         let spec: string | undefined = undefined;
-        for (const item of positional) {
-            if (item.startsWith('@') && spec === undefined) spec = item;
-            else if (projectArg === undefined) projectArg = item;
+        const atIndex = tokens.findIndex(item => item.startsWith('@'));
+        if (atIndex >= 0) {
+            spec = tokens[atIndex];
+            tokens.splice(atIndex, 1);
+            if (tokens.length > 1) {
+                console.error(errorLabel() + ' install accepts one directory and one package spec');
+                return 1;
+            }
+            if (tokens.length === 1) projectArg = tokens[0];
+        } else if (tokens.length === 1) {
+            const candidate = tokens[0];
+            let isDirectory = false;
+            try { isDirectory = existsSync(candidate) && statSync(candidate).isDirectory(); } catch { isDirectory = false; }
+            const pathLike = candidate === '.' || candidate === '..' || candidate.startsWith('./') || candidate.startsWith('.\\') || candidate.startsWith('../') || candidate.startsWith('..\\') || candidate.indexOf('/') >= 0 || candidate.indexOf('\\') >= 0 || /^[A-Za-z]:/.test(candidate);
+            if (isDirectory || pathLike) projectArg = candidate;
+            else spec = candidate;
+        } else if (tokens.length === 2) {
+            projectArg = tokens[0];
+            spec = tokens[1];
+        } else if (tokens.length > 2) {
+            console.error(errorLabel() + ' install accepts one directory and one package spec');
+            return 1;
         }
         const projectDir = resolve(projectArg === undefined ? process.cwd() : projectArg);
         const hostFlag = flags.get('host-api-version');

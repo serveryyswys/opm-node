@@ -47,11 +47,23 @@ export function writeOperitPackageFile(projectDir: string, file: OperitPackageFi
 export interface InstallOptions { hostApiVersion?: string; silent?: boolean }
 export interface InstallResult { status: 'installed' | 'updated' | 'up-to-date' | 'skipped'; name: string; spec: string; version?: string; apiVersion?: string; path?: string; previousVersion?: string; message?: string }
 
-export function parseInstallSpec(spec: string): { author: string; packageName: string } {
+export interface InstallSpec { author: string | null; packageName: string }
+
+/**
+ * `@author/name` 按市场作者解析；不带 @ 的单个词按包标识或标题解析（author 为 null）。
+ * 标题可以包含空格和中文，CLI 需要把带空格的标题作为一个参数传入。
+ */
+export function parseInstallSpec(spec: string): InstallSpec {
     const trimmed = spec.trim();
-    const match = /^@([^/\s]+)\/([^\s]+)$/.exec(trimmed);
-    if (match === null) throw new Error('package spec must look like @author/package: ' + spec);
-    return { author: match[1], packageName: match[2] };
+    if (trimmed.startsWith('@')) {
+        const match = /^@([^/\s]+)\/([^\s]+)$/.exec(trimmed);
+        if (match === null) throw new Error('package spec must look like @author/package or a package name: ' + spec);
+        return { author: match[1], packageName: match[2] };
+    }
+    if (trimmed === '' || trimmed.indexOf('/') >= 0 || trimmed.indexOf('\\') >= 0) {
+        throw new Error('package spec must look like @author/package or a package name: ' + spec);
+    }
+    return { author: null, packageName: trimmed };
 }
 
 function defaultHostApiVersion(): string {
@@ -99,25 +111,27 @@ function removeIfExists(path: string): void {
 export async function installMarketPackage(projectDir: string, spec: string, options: InstallOptions = {}): Promise<InstallResult> {
     const root = resolve(projectDir);
     const parsed = parseInstallSpec(spec);
-    const marketSpec = '@' + parsed.author + '/' + parsed.packageName;
+    const requestedSpec = parsed.author === null ? parsed.packageName : '@' + parsed.author + '/' + parsed.packageName;
     const hostApiVersion = options.hostApiVersion === undefined ? defaultHostApiVersion() : options.hostApiVersion.trim();
     const say = (line: string): void => { if (options.silent !== true) process.stdout.write(line + '\n'); };
-    say(t('install.resolving', { spec: marketSpec }));
+    say(t('install.resolving', { spec: requestedSpec }));
     const entry = await resolveMarketPackage(parsed.author, parsed.packageName);
     const chosen = selectCompatibleVersion(entry, hostApiVersion);
     const state = readOperitPackageFile(root);
     const marketAuthor = marketEntryLogin(entry);
     const runtimeId = marketEntryRuntimeId(entry);
+    // 记录稳定的 @市场作者/运行时包id，裸标题或显示标题以后变化也能继续更新。
+    const marketSpec = '@' + marketAuthor + '/' + (runtimeId.trim() === '' ? entry.id : runtimeId);
     if (chosen === null) {
-        const message = t('install.noCompatible', { spec: spec, current: hostApiVersion });
+        const message = t('install.noCompatible', { spec: requestedSpec, current: hostApiVersion });
         say(message);
-        return { status: 'skipped', name: '@' + parsed.author + '/' + parsed.packageName, spec: spec, message: message };
+        return { status: 'skipped', name: marketSpec, spec: marketSpec, message: message };
     }
     const asset = marketAssetForVersion(entry, chosen);
     if (asset === null) {
-        const message = t('install.noCompatible', { spec: spec, current: hostApiVersion });
+        const message = t('install.noCompatible', { spec: requestedSpec, current: hostApiVersion });
         say(message);
-        return { status: 'skipped', name: '@' + parsed.author + '/' + parsed.packageName, spec: spec, version: chosen.version, message: message };
+        return { status: 'skipped', name: marketSpec, spec: marketSpec, version: chosen.version, message: message };
     }
     const existingEntry = Object.values(state.packages).find(item => item.entryId === entry.id);
     const installedDir = existingEntry === undefined ? null : join(root, 'node_modules', existingEntry.name);
@@ -129,7 +143,7 @@ export async function installMarketPackage(projectDir: string, spec: string, opt
             return { status: 'up-to-date', name: existingEntry.name, spec: existingEntry.spec, version: existingEntry.version, apiVersion: existingEntry.apiVersion, path: installedDir };
         }
     }
-    say(t('install.downloading', { file: '@' + parsed.author + '/' + parsed.packageName + '@' + chosen.version }));
+    say(t('install.downloading', { file: marketSpec + '@' + chosen.version }));
     const download = await downloadMarketAsset(asset);
     const entries = readZip(download.bytes);
     for (const file of entries) {
@@ -140,9 +154,9 @@ export async function installMarketPackage(projectDir: string, spec: string, opt
     let compatible = false;
     try { compatible = isApiVersionCompatible(apiVersion, hostApiVersion); } catch (e) { compatible = false; }
     if (!compatible) {
-        const message = t('install.skipped', { name: spec, version: chosen.version, required: apiVersion, current: hostApiVersion });
+        const message = t('install.skipped', { name: requestedSpec, version: chosen.version, required: apiVersion, current: hostApiVersion });
         say(message);
-        return { status: 'skipped', name: '@' + parsed.author + '/' + parsed.packageName, spec: spec, version: chosen.version, apiVersion: apiVersion, message: message };
+        return { status: 'skipped', name: marketSpec, spec: marketSpec, version: chosen.version, apiVersion: apiVersion, message: message };
     }
     const toolpkgId = typeof manifest.toolpkg_id === 'string' ? manifest.toolpkg_id : runtimeId;
     if (toolpkgId === undefined || toolpkgId.trim() === '') throw new Error('downloaded toolpkg manifest has no toolpkg_id');
@@ -215,6 +229,7 @@ export interface UninstallResult { ok: boolean; name: string; removed: boolean }
 export function uninstallMarketPackage(projectDir: string, spec: string): UninstallResult {
     const root = resolve(projectDir);
     const parsed = parseInstallSpec(spec);
+    if (parsed.author === null) throw new Error('uninstall requires @author/package: ' + spec);
     const wanted = '@' + parsed.author + '/' + parsed.packageName;
     const state = readOperitPackageFile(root);
     const key = Object.keys(state.packages).find(candidate => candidate.toLowerCase() === wanted.toLowerCase());

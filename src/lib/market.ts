@@ -1,6 +1,7 @@
 /** Operit 市场 v2 的公开模型、静态列表查询和需要开发者会话的发布接口。 */
 import { HttpError, downloadBytes, requestJson } from './http';
 import { compareVersions, isApiVersionCompatible, parseVersion } from './semver';
+import { t } from './locale';
 
 export function marketBase(): string {
     return (process.env.OPM_MARKET_URL || 'https://api.operit.app').replace(/\/+$/, '');
@@ -93,30 +94,118 @@ export async function getMarketEntry(id: string): Promise<MarketEntry | null> {
     return entry === undefined ? null : entry;
 }
 
-export async function resolveMarketPackage(author: string, packageName: string): Promise<MarketEntry> {
+function isApprovedEntry(entry: MarketEntry): boolean {
+    const state = entry.stateCode;
+    return state === undefined || state === '' || state === 'approved';
+}
+
+function comparableIdentifier(value: string): string {
+    return value.trim().normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function comparableTitle(value: string): string {
+    return value.trim().normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+}
+
+function entryRawIdentifierKeys(entry: MarketEntry): string[] {
+    const keys = [entry.id, entry.artifact && entry.artifact.projectId ? entry.artifact.projectId : '', marketEntryRuntimeId(entry)];
+    if (Array.isArray(entry.versions)) {
+        for (const version of entry.versions) {
+            if (typeof version.runtimePackageId === 'string') keys.push(version.runtimePackageId);
+        }
+    }
+    return keys.filter(key => key.trim() !== '');
+}
+
+function entryIdentifierKeys(entry: MarketEntry): string[] {
+    return entryRawIdentifierKeys(entry).map(comparableIdentifier).filter(key => key !== '');
+}
+
+function entryAuthorLogins(entry: MarketEntry): string[] {
+    const logins: string[] = [];
+    if (entry.publisher && typeof entry.publisher.login === 'string') logins.push(entry.publisher.login);
+    if (entry.author && typeof entry.author.login === 'string') logins.push(entry.author.login);
+    if (Array.isArray(entry.contributors)) {
+        for (const contributor of entry.contributors) {
+            if (typeof contributor.login === 'string') logins.push(contributor.login);
+        }
+    }
+    return logins.map(login => comparableTitle(login)).filter(login => login !== '');
+}
+
+function packageNameMatches(entry: MarketEntry, query: string): boolean {
+    const identifier = comparableIdentifier(query);
+    if (identifier !== '' && entryIdentifierKeys(entry).indexOf(identifier) >= 0) return true;
+    const title = comparableTitle(query);
+    return title !== '' && comparableTitle(entry.title || '') === title;
+}
+
+function packageSearchScore(entry: MarketEntry, queryText: string, terms: string[], identifier: string): number {
+    const title = comparableTitle(entry.title || '');
+    const description = comparableTitle(entry.description || '');
+    const detail = comparableTitle(entry.detail || '');
+    const identifiers = entryIdentifierKeys(entry);
+    const rawIdentifiers = entryRawIdentifierKeys(entry).map(comparableTitle);
+    const authors = entryAuthorLogins(entry);
+    const haystack = [title, description, detail, identifiers.join(' '), rawIdentifiers.join(' '), authors.join(' ')].join('\n');
+    if (!terms.every(term => haystack.indexOf(term) >= 0)) return 0;
+    let score = 1;
+    if (title === queryText) score += 1000;
+    else if (title.startsWith(queryText)) score += 700;
+    else if (title.indexOf(queryText) >= 0) score += 500;
+    if (identifier !== '') {
+        if (identifiers.indexOf(identifier) >= 0) score += 600;
+        else if (identifiers.some(key => key.indexOf(identifier) >= 0)) score += 300;
+    }
+    if (authors.indexOf(queryText) >= 0) score += 400;
+    else if (authors.some(author => author.indexOf(queryText) >= 0)) score += 200;
+    if (description.indexOf(queryText) >= 0) score += 100;
+    if (detail.indexOf(queryText) >= 0) score += 50;
+    return score;
+}
+
+export interface MarketSearchOptions { limit?: number }
+
+/** 在已下载的列表里搜索标题、简介、详情、作者和包标识；所有关键词都要命中。 */
+export function searchMarketPackages(entries: MarketEntry[], query: string, options: MarketSearchOptions = {}): MarketEntry[] {
+    const queryText = comparableTitle(query);
+    if (queryText === '') return [];
+    const terms = queryText.split(' ').filter(term => term !== '');
+    const identifier = comparableIdentifier(query);
+    const scored = entries
+        .filter(isApprovedEntry)
+        .map(entry => ({ entry: entry, score: packageSearchScore(entry, queryText, terms, identifier) }))
+        .filter(item => item.score > 0)
+        .sort((a, b) => b.score - a.score || comparableTitle(a.entry.title || a.entry.id).localeCompare(comparableTitle(b.entry.title || b.entry.id)))
+        .map(item => item.entry);
+    if (options.limit !== undefined) return scored.slice(0, options.limit);
+    return scored;
+}
+
+export async function searchMarket(query: string, options: MarketSearchOptions = {}): Promise<MarketEntry[]> {
+    return searchMarketPackages(await listMarketPackages(), query, options);
+}
+
+/**
+ * 按市场作者和包名解析条目。包名可以是 toolpkg_id / runtimePackageId 的点写法、
+ * 等价的连字符写法、市场条目 id、projectId 或本地化标题。作者传 null 时在全部
+ * 已批准条目中查找；命中多个条目时拒绝猜测，要求调用方带上作者。
+ */
+export async function resolveMarketPackage(author: string | null, packageName: string): Promise<MarketEntry> {
     const entries = await listMarketPackages();
-    const wantedAuthor = author.toLowerCase();
-    const wantedName = packageName.toLowerCase();
-    const normalizedName = normalizeMarketArtifactId(packageName);
+    const wantedAuthor = author === null ? null : author.trim().toLowerCase();
+    const displaySpec = author === null ? packageName : '@' + author + '/' + packageName;
     const candidates = entries.filter(entry => {
-        if (marketEntryLogin(entry).toLowerCase() !== wantedAuthor) return false;
-        const state = entry.stateCode;
-        return state === undefined || state === '' || state === 'approved';
+        if (!isApprovedEntry(entry)) return false;
+        return wantedAuthor === null || marketEntryLogin(entry).toLowerCase() === wantedAuthor;
     });
-    const scored = candidates.map(entry => {
-        const runtime = marketEntryRuntimeId(entry);
-        const runtimeLower = runtime.toLowerCase();
-        let score = 0;
-        if (runtimeLower === wantedName) score = 100;
-        else if (entry.id.toLowerCase() === wantedName) score = 90;
-        else if (entry.artifact && entry.artifact.projectId && entry.artifact.projectId.toLowerCase() === wantedName) score = 80;
-        else if ((entry.title || '').toLowerCase() === wantedName) score = 70;
-        else if (normalizeMarketArtifactId(runtime) === normalizedName) score = 60;
-        else if (normalizeMarketArtifactId(entry.title || '') === normalizedName) score = 50;
-        return { entry: entry, score: score };
-    }).filter(item => item.score > 0).sort((a, b) => b.score - a.score);
-    if (scored.length === 0) throw new Error('package not found in the Operit market: @' + author + '/' + packageName);
-    return scored[0].entry;
+    const matches = candidates.filter(entry => packageNameMatches(entry, packageName));
+    if (matches.length === 0) throw new Error(t('install.notFound', { spec: displaySpec }));
+    if (matches.length > 1) {
+        const choices = matches.map(entry => '@' + marketEntryLogin(entry) + '/' + (entry.title || entry.id));
+        throw new Error(t('install.ambiguous', { spec: displaySpec, candidates: choices.join(', ') }));
+    }
+    return matches[0];
 }
 
 /** 返回满足宿主 API 版本的最高已批准版本；没有则返回 null。 */
