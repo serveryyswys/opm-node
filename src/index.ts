@@ -30,8 +30,8 @@ export {
 export type { InitOptions, InitResult, InitValues, ParsedManifestExtras } from './lib/init';
 export { TYPE_SDKS, SUPPORTED_API_VERSIONS, findTypeSdk, typeSdkRoot } from './lib/type-sdk';
 export type { TypeSdk } from './lib/type-sdk';
-export { downloadLicense, fillLicenseText, buildCopyrightHeader, SPDX_LICENSE_DETAILS_URL } from './lib/license';
-export type { LicenseDownload, LicenseDownloadOptions, LicenseTextValues } from './lib/license';
+export { LICENSE_SOURCES, SUPPORTED_LICENSES, normalizeLicenseId, licenseSourceFor, downloadLicense, fillLicenseText, buildCopyrightHeader } from './lib/license';
+export type { LicenseSource, LicenseDownload, LicenseDownloadOptions, LicenseTextValues } from './lib/license';
 export { auditDependencies, installDependencies } from './lib/dependencies';
 export type { DependencyAudit } from './lib/dependencies';
 export type { VersionReport } from './lib/version';

@@ -391,6 +391,7 @@ async function run() {
         equal(JSON.stringify(im.author), JSON.stringify(['Alice Example']), 'init 写入 author 数组');
         var ip = JSON.parse(fs.readFileSync(path.join(initA, 'package.json'), 'utf8'));
         equal(ip.name, 'demo-plugin', 'init 替换 package name');
+        equal(ip.author, 'Alice Example', 'init 同步 package.json author');
         equal(ip.scripts.build, 'opm build --out demo-plugin', '包名与目录名不同时 build 脚本带 --out');
         ok(ip.devDependencies && ip.devDependencies['@serveryyswys/opm'] !== undefined, '模板 devDependencies 包含 opm');
         ok(ip.devDependencies && ip.devDependencies.typescript !== undefined, '模板 devDependencies 包含 typescript');
@@ -424,6 +425,7 @@ async function run() {
         var mb = JSON.parse(fs.readFileSync(path.join(initB, 'manifest.json'), 'utf8'));
         ok(!Object.prototype.hasOwnProperty.call(mb, 'author'), 'author 留空时 manifest 不写 author');
         var pkgB = JSON.parse(fs.readFileSync(path.join(initB, 'package.json'), 'utf8'));
+        ok(!Object.prototype.hasOwnProperty.call(pkgB, 'author'), 'author 留空时 package.json 不写 author');
         equal(pkgB.scripts.build, 'opm build', '包名与目录名相同时 build 脚本不带 --out');
     }
 
@@ -436,6 +438,7 @@ async function run() {
     if (resC.ok) {
         var pc = JSON.parse(fs.readFileSync(path.join(initC, 'package.json'), 'utf8'));
         equal(pc.name, 'old-name', '合并时保留已有 name');
+        equal(pc.author, 'Bob', '合并时补 package.json author');
         equal(pc.scripts.build, 'custom-build', '合并时保留已有 build 脚本');
         equal(pc.scripts.verify, 'opm verify', '合并时补 verify 脚本');
         equal(pc.scripts.typecheck, 'tsc --noEmit', '合并时补 typecheck 脚本');
@@ -579,6 +582,7 @@ async function run() {
         var pe = JSON.parse(fs.readFileSync(path.join(initE, 'package.json'), 'utf8'));
         equal(pe.version, '1.2.3', 'init 同步 package.json version');
         equal(pe.description, 'A "described" plugin', 'init 同步 package.json description');
+        equal(pe.author, 'Alice', 'init 同步 package.json author');
         equal(pe.license, 'MIT', 'init 同步 package.json license');
         var yearE = String(new Date().getFullYear());
         var licE = fs.readFileSync(path.join(initE, 'LICENSE'), 'utf8');
@@ -709,12 +713,17 @@ async function run() {
         equal(tuiRes5.author, 'Alice', 'TUI 补 author');
     }
 
-    // 22. license：SPDX 下载（本地 HTTP）、占位符填充、版权头与错误
+    // 22. license：内置目录/别名、权威文本下载（本地 HTTP）、占位符填充、版权头与错误
     var http = require('http');
+    var licenseHits = [];
     var licenseServer = http.createServer(function (req, res) {
-        if (req.url === '/details/MIT.json') {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ licenseId: 'MIT', licenseText: 'Copyright (c) <year> <copyright holders>\n' }));
+        licenseHits.push(req.url);
+        if (req.url === '/MIT.txt') {
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('MIT License\n\nCopyright (c) <year> <copyright holders>\n');
+        } else if (req.url === '/html/MIT.txt') {
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end('<html>not a license</html>');
         } else {
             res.writeHead(404);
             res.end('not found');
@@ -722,17 +731,54 @@ async function run() {
     });
     await new Promise(function (resolve) { licenseServer.listen(0, '127.0.0.1', resolve); });
     try {
-        var licenseBase = 'http://127.0.0.1:' + licenseServer.address().port + '/details/';
+        var licenseBase = 'http://127.0.0.1:' + licenseServer.address().port + '/';
         var downloaded = await lib.downloadLicense('MIT', { baseUrl: licenseBase });
-        equal(downloaded.licenseId, 'MIT', 'downloadLicense 返回 SPDX licenseId');
-        ok(downloaded.licenseText.indexOf('<year>') >= 0, 'downloadLicense 返回 licenseText');
-        equal(lib.fillLicenseText(downloaded.licenseText, { year: '2026', author: 'Alice', program: 'demo' }), 'Copyright (c) 2026 Alice\n', 'fillLicenseText 填年份与作者');
+        equal(downloaded.licenseId, 'MIT', 'downloadLicense 返回规范 SPDX licenseId');
+        equal(downloaded.sourceUrl, licenseBase + 'MIT.txt', 'downloadLicense 记录实际来源 URL');
+        ok(downloaded.licenseText.indexOf('<year>') >= 0, 'downloadLicense 返回纯文本 licenseText');
+        var aliased = await lib.downloadLicense('mit', { baseUrl: licenseBase });
+        equal(aliased.licenseId, 'MIT', 'downloadLicense 把别名归一为规范 SPDX id');
+        equal(licenseHits[licenseHits.length - 1], '/MIT.txt', '别名请求使用规范 id 的 URL');
+        equal(lib.fillLicenseText(downloaded.licenseText, { year: '2026', author: 'Alice', program: 'demo' }), 'MIT License\n\nCopyright (c) 2026 Alice\n', 'fillLicenseText 填年份与作者');
+        equal(lib.fillLicenseText('Copyright [yyyy] [name of copyright owner]', { year: '2026', author: 'Alice', program: 'demo' }), 'Copyright 2026 Alice', 'fillLicenseText 填 Apache 方括号占位符');
         equal(lib.buildCopyrightHeader('MIT', 'Alice', '2026'), '// SPDX-FileCopyrightText: 2026 Alice\n// SPDX-License-Identifier: MIT\n\n', 'buildCopyrightHeader 生成两行 SPDX 头');
+        var unsupported = false;
+        try { await lib.downloadLicense('NOPE', { baseUrl: licenseBase }); } catch (e) { unsupported = String(e).indexOf('unsupported license "NOPE"') >= 0; }
+        ok(unsupported, 'downloadLicense 拒绝目录外的许可证并说明不支持');
         var notFound = false;
-        try { await lib.downloadLicense('NOPE', { baseUrl: licenseBase }); } catch (e) { notFound = String(e).indexOf('SPDX returned HTTP 404') >= 0; }
+        try { await lib.downloadLicense('Apache-2.0', { baseUrl: licenseBase + 'missing/' }); } catch (e) { notFound = String(e).indexOf('HTTP 404') >= 0; }
         ok(notFound, 'downloadLicense 对 404 给出 HTTP 错误');
+        var htmlRejected = false;
+        try { await lib.downloadLicense('MIT', { baseUrl: licenseBase + 'html/' }); } catch (e) { htmlRejected = String(e).indexOf('unexpected HTML response') >= 0; }
+        ok(htmlRejected, 'downloadLicense 拒绝 HTML 响应');
     } finally {
         await new Promise(function (resolve) { licenseServer.close(resolve); });
+    }
+
+    // 23. license：内置映射、别名校验与 init 规范化
+    ok(lib.LICENSE_SOURCES.length >= 13, '内置许可证目录');
+    ok(lib.SUPPORTED_LICENSES.indexOf('GPL-3.0-or-later') >= 0, '目录含 GPL-3.0-or-later');
+    equal(lib.normalizeLicenseId('mit'), 'MIT', '别名 mit -> MIT');
+    equal(lib.normalizeLicenseId('Apache 2.0'), 'Apache-2.0', '别名 Apache 2.0 -> Apache-2.0');
+    equal(lib.normalizeLicenseId('gpl3+'), 'GPL-3.0-or-later', '别名 gpl3+ -> GPL-3.0-or-later');
+    equal(lib.normalizeLicenseId('lgpl3'), 'LGPL-3.0-only', '别名 lgpl3 -> LGPL-3.0-only');
+    equal(lib.normalizeLicenseId('bsd3'), 'BSD-3-Clause', '别名 bsd3 -> BSD-3-Clause');
+    ok(lib.LICENSE_SOURCES.every(function (s) { return s.id === lib.normalizeLicenseId(s.id) && s.url.indexOf('https://') === 0; }), '目录每项有规范 id 与 https 来源');
+    ok(lib.validateInitValues(Object.assign({}, baseValid, { license: 'mit', author: 'Alice' })).length === 0, 'validateInitValues 接受内置别名');
+    ok(lib.validateInitValues(Object.assign({}, baseValid, { license: 'NOPE', author: 'Alice' })).some(function (e) { return e.indexOf('unsupported license') >= 0; }), 'validateInitValues 拒绝目录外的 SPDX 标识');
+    var aliasDir = path.join(TMP, 'init-license-alias');
+    var aliasRes = lib.initProject({ projectDir: aliasDir, install: false, packageName: 'license-alias', toolpkgId: 'com.demo.alias', displayName: 'Alias', author: 'Alice', license: 'mit', licenseText: 'Copyright (c) <year> <copyright holders>\n' });
+    ok(aliasRes.ok, 'initProject 接受 license 别名', JSON.stringify(aliasRes.errors));
+    if (aliasRes.ok) {
+        equal(aliasRes.values.license, 'MIT', 'initProject 把别名归一为规范 SPDX id');
+        var aliasPkg = JSON.parse(fs.readFileSync(path.join(aliasDir, 'package.json'), 'utf8'));
+        equal(aliasPkg.license, 'MIT', 'package.json.license 写规范 id');
+        equal(aliasPkg.author, 'Alice', 'package.json.author 同步 author');
+        var aliasMain = fs.readFileSync(path.join(aliasDir, 'src/main.ts'), 'utf8');
+        ok(aliasMain.indexOf('// SPDX-License-Identifier: MIT\n') >= 0, 'SPDX 头使用规范 id');
+        var aliasManifest = JSON.parse(fs.readFileSync(path.join(aliasDir, 'manifest.json'), 'utf8'));
+        equal(JSON.stringify(aliasManifest.author), JSON.stringify(['Alice']), 'manifest.author 仍是数组');
+        ok(aliasManifest.license === undefined, 'manifest 不写 license');
     }
 
     console.log('');

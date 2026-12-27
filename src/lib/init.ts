@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { NODE_OPERIT_PACKAGE } from './contract';
 import { installDependencies } from './dependencies';
-import { buildCopyrightHeader, fillLicenseText } from './license';
+import { buildCopyrightHeader, fillLicenseText, normalizeLicenseId, SUPPORTED_LICENSES } from './license';
 import { findTypeSdk, SUPPORTED_API_VERSIONS, typeSdkRoot } from './type-sdk';
 
 export const OPM_PACKAGE = '@serveryyswys/opm';
@@ -31,7 +31,7 @@ export interface InitValues {
     /** manifest.version 与 package.json 的 version */
     version: string;
     author: string;
-    /** 可选 SPDX 许可证标识；非空时 author 必填，写 package.json.license 并在 src/main.ts 加版权头 */
+    /** 可选 SPDX 许可证标识或内置别名；非空时 author 必填，写 package.json.license 并在 src/main.ts 加版权头 */
     license: string;
     /** manifest.api_version；必须是内置 types SDK 覆盖的版本（1.0.0/1.0.1/1.1.0/1.2.0/2.0.0/2.0.1），默认 1.0.0 */
     apiVersion: string;
@@ -142,12 +142,14 @@ export function validateLogo(value: string): string | null {
 }
 
 export function validateLicense(value: string): string | null {
-    if (value.trim() === '') return null;
-    if (/[\r\n]/.test(value)) return 'license must be a single line';
-    if (!/^[A-Za-z0-9][A-Za-z0-9.+\-:]*$/.test(value)) {
+    const trimmed = value.trim();
+    if (trimmed === '') return null;
+    if (/[\r\n]/.test(trimmed)) return 'license must be a single line';
+    if (normalizeLicenseId(trimmed) !== undefined) return null;
+    if (!/^[A-Za-z0-9][A-Za-z0-9.+\-:]*$/.test(trimmed)) {
         return 'license must be an SPDX identifier without spaces, such as MIT or Apache-2.0';
     }
-    return null;
+    return 'unsupported license "' + trimmed + '"; supported: ' + SUPPORTED_LICENSES.join(', ');
 }
 
 /** manifest 中除 init 单独询问的标量字段外，允许通过 manifestExtras 覆盖的字段。 */
@@ -425,6 +427,8 @@ function buildTemplatePackageJson(templateText: string, values: InitValues, proj
     pkg.version = values.version;
     if (values.description.trim() === '') delete pkg.description;
     else pkg.description = values.description;
+    if (values.author.trim() === '') delete pkg.author;
+    else pkg.author = values.author;
     if (values.license.trim() === '') delete pkg.license;
     else pkg.license = values.license;
     const scripts = pkg.scripts !== null && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
@@ -515,6 +519,9 @@ function mergeExistingPackage(packagePath: string, values: InitValues): 'updated
     }
     pkg.devDependencies = devDependencies;
     if (pkg.name === undefined) { pkg.name = values.packageName; changed = true; }
+    if (pkg.version === undefined) { pkg.version = values.version; changed = true; }
+    if (pkg.description === undefined && values.description.trim() !== '') { pkg.description = values.description; changed = true; }
+    if (pkg.author === undefined && values.author.trim() !== '') { pkg.author = values.author; changed = true; }
     if (pkg.private === undefined) { pkg.private = true; changed = true; }
     if (values.license.trim() !== '' && pkg.license === undefined) { pkg.license = values.license; changed = true; }
     if (changed) {
@@ -644,6 +651,10 @@ export function initProject(options: InitOptions): InitResult {
     const invalid = validateInitValues(values);
     if (invalid.length > 0) {
         return { ok: false, created: created, updated: updated, unchanged: unchanged, notes: notes, errors: invalid, nextSteps: nextSteps, values: values, template: INIT_TEMPLATE };
+    }
+    if (values.license.trim() !== '') {
+        const canonicalLicense = normalizeLicenseId(values.license);
+        if (canonicalLicense !== undefined) values.license = canonicalLicense;
     }
 
     let logoKey: string | undefined = undefined;

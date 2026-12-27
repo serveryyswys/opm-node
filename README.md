@@ -50,25 +50,44 @@ opm init --verbose            # 打印模板与替换值等 notes
 
 init 可写的 manifest 字段（`schema_version` 固定为 1，`main` 固定为模板的 `dist/main.js`）：
 
-| 命令行 | manifest 字段 | 说明 |
-| --- | --- | --- |
-| `--name <pkg>` | 写进 `package.json` 的 `name` | 同时决定 `scripts.build` 是否带 `--out` |
-| `--id <toolpkg-id>` | `toolpkg_id` | 必填；字母、数字、`_`、`.`、`-` |
-| `--display-name <name>` | `display_name` | 写入 `zh` / `en` / `default` |
-| `--author <name>` | `author` | 留空则 manifest 不写 author；非空时写成单元素数组；设置 license 时必填 |
-| `--license <spdx-id>` | 不写进 manifest | 可选 SPDX 标识；写进 `package.json.license`，下载 SPDX 许可证正文写入 `LICENSE`，并在 `src/main.ts` 顶部加 SPDX 版权头 |
-| `--description <text>` | `description` | 写入 `zh` / `en` / `default`，同时写进 `package.json`；留空则不写 |
-| `--version <semver>` | `version` | 同时写进 `package.json`；默认取模板的 0.1.0 |
-| `--api-version <semver>` | `api_version` | 必须是内置 types SDK 覆盖的版本：`1.0.0`、`1.0.1`、`1.1.0`、`1.2.0`、`2.0.0`、`2.0.1`；默认取模板的 1.0.0，并决定复制 `types/` 下哪个目录 |
-| `--logo <file>` | `logo` | 可选；接受 SVG/PNG/JPEG/WebP 文件路径；init 把文件登记进 `resources`（工程外的文件复制到 `assets/`），并把 `manifest.logo` 写成对应 resource key |
-| `--manifest-fields <file>` | 其余顶层字段 | JSON 对象文件，路径相对当前目录；交互模式下也可以直接编辑这段 JSON |
+| 命令行 | manifest.json | package.json | 说明 |
+| --- | --- | --- | --- |
+| `--name <pkg>` | 不写 | `name` | 同时决定 `scripts.build` 是否带 `--out` |
+| `--id <toolpkg-id>` | `toolpkg_id` | 不写 | 必填；字母、数字、`_`、`.`、`-` |
+| `--display-name <name>` | `display_name` | 不写 | 写入 `zh` / `en` / `default` |
+| `--author <name>` | `author`（单元素数组） | `author`（字符串） | 留空则两处都不写；设置 license 时必填 |
+| `--license <id 或 alias>` | 不写 | `license` | 可选；接受内置目录中的 SPDX 标识或别名，写规范 id；下载许可证正文写入 `LICENSE`，并在 `src/main.ts` 顶部加 SPDX 版权头 |
+| `--description <text>` | `description` | `description` | 写入 `zh` / `en` / `default`；留空则两处都不写 |
+| `--version <semver>` | `version` | `version` | 默认取模板的 0.1.0 |
+| `--api-version <semver>` | `api_version` | 不写 | 必须是内置 types SDK 覆盖的版本：`1.0.0`、`1.0.1`、`1.1.0`、`1.2.0`、`2.0.0`、`2.0.1`；默认取模板的 1.0.0，并决定复制 `types/` 下哪个目录 |
+| `--logo <file>` | `logo` | 不写 | 可选；接受 SVG/PNG/JPEG/WebP 文件路径；init 把文件登记进 `resources`（工程外的文件复制到 `assets/`），并把 `manifest.logo` 写成对应 resource key |
+| `--manifest-fields <file>` | 其余顶层字段 | 不写 | JSON 对象文件，路径相对当前目录；交互模式下也可以直接编辑这段 JSON |
 
 `--manifest-fields` 接受的键：`subpackages`、`resources`、`wasm_modules`、`workflow_templates`、
 `workspace_templates`、`requires`、`public_api`（后两项在 manifest 顶层；`public_api` 是字符串，
 其余是数组）。它们会原样写进 `manifest.json`，其他顶层键会被拒绝。
 `resources` 的 `path` 指向的文件仍要在构建前放进工程，构建时 opm 会按 manifest 收集资源。
 
-`--license` 在 CLI 中向 SPDX 的 license-list-data 请求许可证正文（`licenseText`），把 `<year>`、`<copyright holders>` 等占位符填成当前年份与 author 后写入 `LICENSE`；`src/main.ts` 顶部写入：
+`--license` 的目录（`src/lib/license.ts` 的 `LICENSE_SOURCES`）内置了规范 SPDX id 与常见别名到权威正文来源的映射：
+
+| SPDX id | 正文来源 |
+| --- | --- |
+| `MIT` | `https://spdx.org/licenses/MIT.txt` |
+| `Apache-2.0` | `https://www.apache.org/licenses/LICENSE-2.0.txt` |
+| `BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Zlib` | `https://spdx.org/licenses/<id>.txt` |
+| `MPL-2.0` | `https://www.mozilla.org/media/MPL/2.0/index.txt` |
+| `Unlicense` | `https://unlicense.org/UNLICENSE` |
+| `GPL-2.0-only`、`GPL-2.0-or-later` | `https://www.gnu.org/licenses/gpl-2.0.txt` |
+| `GPL-3.0-only`、`GPL-3.0-or-later` | `https://www.gnu.org/licenses/gpl-3.0.txt` |
+| `LGPL-2.1-only`、`LGPL-2.1-or-later` | `https://www.gnu.org/licenses/lgpl-2.1.txt` |
+| `LGPL-3.0-only`、`LGPL-3.0-or-later` | `https://www.gnu.org/licenses/lgpl-3.0.txt` |
+| `AGPL-3.0-only`、`AGPL-3.0-or-later` | `https://www.gnu.org/licenses/agpl-3.0.txt` |
+| `BSL-1.0` | `https://www.boost.org/LICENSE_1_0.txt` |
+| `CC0-1.0` | `https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt` |
+
+常见别名（大小写不敏感）会先归一为规范 SPDX id，再用于下载、`package.json.license` 和源码头：例如 `mit` → `MIT`、`apache` / `apache2` → `Apache-2.0`、`gpl3` → `GPL-3.0-only`、`gpl3+` → `GPL-3.0-or-later`、`lgpl3` → `LGPL-3.0-only`、`agpl3` → `AGPL-3.0-only`、`bsd2` / `bsd3`、`mpl2`、`unlicense`、`boost`、`cc0`。目录外的许可证在校验阶段报 `unsupported license ...`。
+
+CLI 下载的是权威来源的许可证纯文本（不是 JSON），把 `<year>`、`<copyright holders>`、`[yyyy]`、`[name of copyright owner]` 等占位符填成当前年份与 author 后写入 `LICENSE`；`src/main.ts` 顶部写入：
 
 ```ts
 // SPDX-FileCopyrightText: <year> <author>
@@ -81,7 +100,7 @@ license 非空时 author 必填（`author is required when a license is set`）�
 其余字段取模板的值。
 
 已有文件默认保留，只补缺失的；已有 `package.json` 只补缺失的 scripts 与 devDependencies
-（`@serveryyswys/opm`、`@serveryyswys/node.operit`、`typescript`）。`--overwrite` 才用模板覆盖。
+（`@serveryyswys/opm`、`@serveryyswys/node.operit`、`typescript`），以及缺失的 `name`、`version`、`description`、`author`、`private`、`license` 等元数据，已有值保留。`--overwrite` 才用模板覆盖。
 包名与目录名不同时 `scripts.build` 写成 `opm build --out <包名>`，让产物名和包名一致。
 默认会跑一次 `npm install`；`--no-install` 跳过并在 Next 里提示先 `npm install`。
 
