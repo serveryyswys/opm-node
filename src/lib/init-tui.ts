@@ -15,6 +15,7 @@ import {
     validateToolpkgId,
     validateDisplayName,
     validateAuthor,
+    validateLicense,
     validateDescription,
     validateVersion,
     validateApiVersion,
@@ -43,11 +44,12 @@ const FIELDS: TuiField[] = [
     { key: 'packageName', label: 'Package name', hint: 'npm package name: lowercase letters, digits, ".", "_" or "-"', validate: validatePackageName },
     { key: 'toolpkgId', label: 'ToolPkg id', hint: 'reverse-domain id, for example com.example.my_plugin', validate: validateToolpkgId },
     { key: 'displayName', label: 'Display name', hint: 'name shown in Operit; single line', validate: validateDisplayName },
-    { key: 'author', label: 'Author', hint: 'optional; press Enter to leave empty', validate: validateAuthor },
+    { key: 'author', label: 'Author', hint: 'optional; required when a license is set', validate: validateAuthor },
+    { key: 'license', label: 'License', hint: 'optional SPDX id, for example MIT; requires an author', validate: validateLicense },
     { key: 'description', label: 'Description', hint: 'shown in the package list; optional, single line', validate: validateDescription },
     { key: 'version', label: 'Version', hint: 'semantic version of this plugin, for example 0.1.0', validate: validateVersion },
-    { key: 'apiVersion', label: 'API version', hint: 'ToolPkg API version: 1.0.0 or 1.0.1 (Operit1 v100+ types)', validate: validateApiVersion },
-    { key: 'logo', label: 'Logo resource key', hint: 'optional; must match resources[].key in the extra fields below', validate: validateLogo },
+    { key: 'apiVersion', label: 'API version', hint: 'semantic version of the ToolPkg API, for example 1.0.0', validate: validateApiVersion },
+    { key: 'logo', label: 'Logo file path', hint: 'optional; path to an SVG, PNG, JPEG or WebP file; registered in resources and referenced by manifest.logo', validate: validateLogo },
     { key: 'manifestExtras', label: 'Extra manifest fields', hint: 'JSON object for resources, subpackages, wasm_modules, workflow_templates, workspace_templates, requires, public_api; {} when unused', validate: function () { return null; } }
 ];
 
@@ -65,6 +67,7 @@ export async function runInitTui(
         toolpkgId: defaults.toolpkgId,
         displayName: defaults.displayName,
         author: defaults.author,
+        license: defaults.license,
         description: defaults.description,
         version: defaults.version,
         apiVersion: defaults.apiVersion,
@@ -76,6 +79,7 @@ export async function runInitTui(
         toolpkgId: values.toolpkgId,
         displayName: values.displayName,
         author: values.author,
+        license: values.license,
         description: values.description,
         version: values.version,
         apiVersion: values.apiVersion,
@@ -87,6 +91,7 @@ export async function runInitTui(
         toolpkgId: texts.toolpkgId.length,
         displayName: texts.displayName.length,
         author: texts.author.length,
+        license: texts.license.length,
         description: texts.description.length,
         version: texts.version.length,
         apiVersion: texts.apiVersion.length,
@@ -176,7 +181,7 @@ export async function runInitTui(
                         if (FIELDS[i].validate(texts[FIELDS[i].key]) !== null) { bad = i; break; }
                     }
                     if (!parsedExtras.ok) bad = FIELDS.length - 1;
-                    else if (bad < 0) bad = FIELDS.findIndex(function (field) { return field.key === 'logo'; });
+                    else if (bad < 0) bad = FIELDS.findIndex(function (field) { return field.key === 'author'; });
                     if (bad >= 0) active = bad;
                     render();
                     return;
@@ -186,6 +191,7 @@ export async function runInitTui(
                     toolpkgId: values.toolpkgId,
                     displayName: values.displayName,
                     author: values.author,
+                    license: values.license,
                     description: values.description,
                     version: values.version,
                     apiVersion: values.apiVersion,

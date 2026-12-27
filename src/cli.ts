@@ -21,6 +21,7 @@ import { simulateRegistration, simulateSubpackageMeta } from './commands/simulat
 import { auditDependencies, installDependencies } from './lib/dependencies';
 import { describeVersions } from './lib/version';
 import { initProject, defaultInitValues, validateInitValues, parseManifestExtras } from './lib/init';
+import { downloadLicense } from './lib/license';
 import type { InitValues } from './lib/init';
 import { promptInitValues } from './lib/init-prompt';
 import { runInitTui } from './lib/init-tui';
@@ -44,18 +45,24 @@ function usage(): string {
     const body = [
         style.bold('Usage'),
         cmd('opm init [dir] [--tui] [--name <pkg>] [--id <toolpkg-id>] [--display-name <name>]'),
-        '             [--description <text>] [--version <semver>] [--api-version <1.0.0|1.0.1>]',
-        '             [--author <name>] [--logo <resource-key>] [--manifest-fields <json-file>]',
-        '             [--no-input] [--no-install] [--overwrite]',
+        '             [--description <text>] [--version <semver>] [--api-version <semver>]',
+        '             [--author <name>] [--license <spdx-id>] [--logo <file>]',
+        '             [--manifest-fields <json-file>] [--no-input] [--no-install]',
+        '             [--overwrite]',
         '      Copy the built-in hello template into the project and replace its package',
         '      name, toolpkg id, display name and author. description, version, api',
-        '      version, logo and extra manifest fields (resources, subpackages,',
+        '      version, license, logo and extra manifest fields (resources, subpackages,',
         '      wasm_modules, workflow_templates, workspace_templates, requires,',
         '      public_api) can be set too. Asks for these values in a terminal; --tui',
         '      opens a full-screen form, --no-input uses the defaults. The extra fields',
         '      are edited as JSON in the prompts; --manifest-fields reads that JSON',
-        '      object from a file (path relative to the current directory). Also adds',
-        '      scripts.build and dependencies, and installs them unless --no-install.',
+        '      object from a file (path relative to the current directory). --logo takes',
+        '      a file path: init copies the file into the project when needed, registers',
+        '      it in resources and sets manifest.logo to the resource key. --license takes',
+        '      an SPDX identifier, requires an author, downloads the license text from',
+        '      SPDX into LICENSE and adds an SPDX copyright header to src/main.ts.',
+        '      Also adds scripts.build and dependencies, and installs them unless',
+        '      --no-install.',
         '',
         cmd('opm build [dir] [--out <name>] [--out-dir <dir>] [--tsc <path>] [--skip-compile] [--no-install]'),
         '      Collect reachable modules, rewrite bare specifiers, reject unsupported',
@@ -85,7 +92,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     const flags = new Map<string, string>();
     // 只有这些 flag 吃后面的一个 token；其余（--tui/--no-input/--overwrite 等）是开关，
     // 不能把紧跟的位置参数（例如 `opm init --tui mydir` 的 mydir）当成它们的值。
-    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'logo', 'manifest-fields']);
+    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'license', 'logo', 'manifest-fields']);
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg.startsWith('--')) {
@@ -197,6 +204,7 @@ async function main(argv: string[]): Promise<number> {
             ['id', 'toolpkgId'],
             ['display-name', 'displayName'],
             ['author', 'author'],
+            ['license', 'license'],
             ['description', 'description'],
             ['version', 'version'],
             ['api-version', 'apiVersion'],
@@ -268,6 +276,19 @@ async function main(argv: string[]): Promise<number> {
             for (const error of invalid) console.error(indent(error, '  '));
             return 1;
         }
+        let licenseText: string | undefined = undefined;
+        if (values.license.trim() !== '') {
+            const licensePath = join(projectDir, 'LICENSE');
+            if (flags.has('overwrite') || !existsSync(licensePath)) {
+                try {
+                    const downloaded = await downloadLicense(values.license.trim());
+                    licenseText = downloaded.licenseText;
+                    values.license = downloaded.licenseId;
+                } catch (e) {
+                    console.error(warnLabel() + ' ' + (e instanceof Error ? e.message : String(e)));
+                }
+            }
+        }
         const result = initProject({
             projectDir,
             install: !flags.has('no-install'),
@@ -276,6 +297,8 @@ async function main(argv: string[]): Promise<number> {
             toolpkgId: values.toolpkgId,
             displayName: values.displayName,
             author: values.author,
+            license: values.license,
+            licenseText: licenseText,
             description: values.description,
             version: values.version,
             apiVersion: values.apiVersion,

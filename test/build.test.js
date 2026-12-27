@@ -446,7 +446,7 @@ async function run() {
     }
 
     // 18. init：非法值与 CLI 非 TTY 行为
-    var invalidErrors = lib.validateInitValues({ packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: 'a\nb', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} });
+    var invalidErrors = lib.validateInitValues({ packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: 'a\nb', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} });
     equal(invalidErrors.length, 4, 'validateInitValues 报告四个非法字段');
     var initD = path.join(TMP, 'init-invalid');
     var resD = lib.initProject({ projectDir: initD, install: false, packageName: 'Bad Name', toolpkgId: '', displayName: ' ', author: '' });
@@ -507,7 +507,7 @@ async function run() {
         });
     }
     var pair1 = makeTuiPair();
-    var defaults1 = { packageName: 'operit-plugin-example', toolpkgId: 'com.serveryyswys.hello_toolpkg', displayName: 'Hello ToolPkg', author: '', description: 'Hello description', version: '0.1.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
+    var defaults1 = { packageName: 'operit-plugin-example', toolpkgId: 'com.serveryyswys.hello_toolpkg', displayName: 'Hello ToolPkg', author: '', license: '', description: 'Hello description', version: '0.1.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
     var pending1 = tuiMod.runInitTui(defaults1, pair1.input, pair1.output);
     var bs = '\x7f';
     pair1.input.write(bs.repeat(defaults1.packageName.length) + 'demo-pkg' + '\t' + bs.repeat(defaults1.toolpkgId.length) + 'com.demo.x' + '\t' + bs.repeat(defaults1.displayName.length) + 'Demo TUI' + '\t' + 'Alice' + '\r');
@@ -524,7 +524,7 @@ async function run() {
     ok(pair1.text.indexOf('\x1b[?25h') >= 0, 'TUI 退出时恢复光标');
 
     var pair2 = makeTuiPair();
-    var pending2 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair2.input, pair2.output);
+    var pending2 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair2.input, pair2.output);
     pair2.input.write('\x1b');
     var tuiRes2 = await withTimeout(pending2, 3000);
     equal(tuiRes2, null, 'TUI 按 Esc 取消');
@@ -532,7 +532,7 @@ async function run() {
     ok(pair2.text.indexOf('\x1b[?1049l') >= 0, 'TUI 取消后退出全屏');
 
     var pair3 = makeTuiPair();
-    var pending3 = tuiMod.runInitTui({ packageName: 'bad name', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair3.input, pair3.output);
+    var pending3 = tuiMod.runInitTui({ packageName: 'bad name', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair3.input, pair3.output);
     pair3.input.write('\r');
     await new Promise(function (resolve) { setTimeout(resolve, 30); });
     ok(pair3.input.isRaw === true, 'TUI 校验失败时保持交互');
@@ -542,51 +542,107 @@ async function run() {
     if (tuiRes3 !== null) equal(tuiRes3.packageName, 'good-name', 'TUI 采用修正后的值');
     ok(pair3.text.indexOf('package name must start with') >= 0, 'TUI 显示校验错误原因');
 
-    // 20. init：description/version/api_version/logo 与 manifestExtras
+    // 20. init：description/version/api_version/license/logo 与 manifestExtras
     var initE = path.join(TMP, 'init-fields');
-    var extrasE = { resources: [{ key: 'icon', path: 'assets/icon.svg', mime: 'image/svg+xml' }], subpackages: [{ id: 'extra', entry: 'dist/extra.js' }] };
-    var resE = lib.initProject({ projectDir: initE, install: false, packageName: 'fields-demo', toolpkgId: 'com.demo.fields', displayName: 'Fields Demo', author: 'Alice', description: 'A "described" plugin', version: '1.2.3', apiVersion: '1.0.1', logo: 'icon', manifestExtras: extrasE });
-    ok(resE.ok, 'init 接受 description/version/apiVersion/logo/manifestExtras', JSON.stringify(resE.errors));
+    var fieldsLogoSource = path.join(TMP, 'fields-icon.svg');
+    fs.writeFileSync(fieldsLogoSource, '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>');
+    var extrasE = { resources: [{ key: 'notes', path: 'docs/notes.txt', mime: 'text/plain' }], subpackages: [{ id: 'extra', entry: 'dist/extra.js' }] };
+    var resE = lib.initProject({ projectDir: initE, install: false, packageName: 'fields-demo', toolpkgId: 'com.demo.fields', displayName: 'Fields Demo', author: 'Alice', license: 'MIT', licenseText: 'MIT License\nCopyright (c) <year> <copyright holders>\n', description: 'A "described" plugin', version: '1.2.3', apiVersion: '2.0.1', logo: fieldsLogoSource, manifestExtras: extrasE });
+    ok(resE.ok, 'init 接受 description/version/apiVersion/license/logo/manifestExtras', JSON.stringify(resE.errors));
     if (resE.ok) {
         var me = JSON.parse(fs.readFileSync(path.join(initE, 'manifest.json'), 'utf8'));
         equal(me.description.zh, 'A "described" plugin', 'init 写入 description.zh');
         equal(me.description.en, 'A "described" plugin', 'init 写入 description.en');
         equal(me.version, '1.2.3', 'init 写入 manifest version');
-        equal(me.api_version, '1.0.1', 'init 写入 api_version');
-        equal(me.logo, 'icon', 'init 写入 logo');
-        equal(JSON.stringify(me.resources), JSON.stringify(extrasE.resources), 'init 写入 manifestExtras.resources');
+        equal(me.api_version, '2.0.1', 'init 接受 1.0.0/1.0.1 之外的语义化 API 版本');
+        equal(me.logo, 'logo', 'init 把 logo 路径登记为 resource key');
+        equal(me.resources[0].key, 'notes', 'init 保留 manifestExtras.resources');
+        var logoRes = me.resources.find(function (r) { return r.key === 'logo'; });
+        ok(logoRes !== undefined, 'init 把 logo 文件加进 resources');
+        if (logoRes) {
+            equal(logoRes.path, 'assets/fields-icon.svg', 'logo 路径相对工程根');
+            equal(logoRes.mime, 'image/svg+xml', 'logo mime 按扩展名写入');
+            ok(fs.existsSync(path.join(initE, logoRes.path)), '工程外 logo 被复制进工程');
+            equal(fs.readFileSync(path.join(initE, logoRes.path), 'utf8'), fs.readFileSync(fieldsLogoSource, 'utf8'), '复制的 logo 内容一致');
+        }
         equal(JSON.stringify(me.subpackages), JSON.stringify(extrasE.subpackages), 'init 写入 manifestExtras.subpackages');
+        ok(me.license === undefined, 'manifest 不写非规范的 license 字段');
         var pe = JSON.parse(fs.readFileSync(path.join(initE, 'package.json'), 'utf8'));
         equal(pe.version, '1.2.3', 'init 同步 package.json version');
         equal(pe.description, 'A "described" plugin', 'init 同步 package.json description');
+        equal(pe.license, 'MIT', 'init 同步 package.json license');
+        var yearE = String(new Date().getFullYear());
+        var licE = fs.readFileSync(path.join(initE, 'LICENSE'), 'utf8');
+        ok(licE.indexOf('Copyright (c) ' + yearE + ' Alice') >= 0, 'LICENSE 占位符填入年份与作者');
+        var mainE = fs.readFileSync(path.join(initE, 'src/main.ts'), 'utf8');
+        ok(mainE.indexOf('// SPDX-FileCopyrightText: ' + yearE + ' Alice\n// SPDX-License-Identifier: MIT\n\n') === 0, 'src/main.ts 顶部加 SPDX 版权头');
+        ok(mainE.indexOf('Hello') >= 0, '版权头后保留模板源码');
+        var defaultsE = lib.defaultInitValues(initE);
+        equal(defaultsE.license, 'MIT', 'defaultInitValues 读取已有 license');
+        equal(defaultsE.logo, 'assets/fields-icon.svg', 'defaultInitValues 从 manifest.logo 反查 logo 路径');
+        equal(defaultsE.apiVersion, '2.0.1', 'defaultInitValues 保留已有 api_version');
     }
-    var baseValid = { packageName: 'demo', toolpkgId: 'com.demo.e', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
-    var badLogo = lib.validateInitValues(Object.assign({}, baseValid, { logo: 'icon', manifestExtras: { resources: [{ key: 'other', path: 'x' }] } }));
-    ok(badLogo.some(function (e) { return e.indexOf('logo must reference a resources[].key') >= 0; }), 'logo 必须引用 resources[].key');
+    var initE2 = path.join(TMP, 'init-logo-reuse');
+    fs.mkdirSync(path.join(initE2, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(initE2, 'assets/fields-icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    var extrasE2 = { resources: [{ key: 'icon', path: 'assets/fields-icon.svg', mime: 'image/svg+xml' }] };
+    var resE2 = lib.initProject({ projectDir: initE2, install: false, packageName: 'logo-reuse', toolpkgId: 'com.demo.reuse', displayName: 'Reuse', author: 'Alice', logo: 'assets/fields-icon.svg', manifestExtras: extrasE2 });
+    ok(resE2.ok, '工程内已有 logo 文件时 init 成功', JSON.stringify(resE2.errors));
+    if (resE2.ok) {
+        var me2 = JSON.parse(fs.readFileSync(path.join(initE2, 'manifest.json'), 'utf8'));
+        equal(me2.logo, 'icon', '已有 resources 条目时复用它的 key');
+        equal(me2.resources.length, 1, '复用已有 resources 条目不重复添加');
+        equal(JSON.stringify(me2.resources), JSON.stringify(extrasE2.resources), '已有 resources 条目保持原样');
+    }
+    var initE3 = path.join(TMP, 'init-logo-missing');
+    var resE3 = lib.initProject({ projectDir: initE3, install: false, packageName: 'logo-missing', toolpkgId: 'com.demo.missing', displayName: 'Missing', author: 'Alice', logo: 'missing.svg' });
+    ok(!resE3.ok && resE3.errors.some(function (e) { return e.indexOf('logo file not found') >= 0; }), '缺失的 logo 文件被拒绝');
+    ok(!fs.existsSync(initE3), 'logo 校验失败不创建目录');
+    var baseValid = { packageName: 'demo', toolpkgId: 'com.demo.e', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
+    ok(lib.validateInitValues(Object.assign({}, baseValid, { apiVersion: '2.0.1' })).length === 0, 'validateInitValues 接受任意语义化 api version');
+    ok(lib.validateInitValues(Object.assign({}, baseValid, { apiVersion: 'v1' })).some(function (e) { return e.indexOf('api version must be') >= 0; }), '非法 api version 被拒绝');
+    var licenseNoAuthor = lib.validateInitValues(Object.assign({}, baseValid, { license: 'MIT' }));
+    ok(licenseNoAuthor.some(function (e) { return e === 'author is required when a license is set'; }), '写 license 时 author 必填');
+    ok(lib.validateInitValues(Object.assign({}, baseValid, { license: 'MIT', author: 'Alice' })).length === 0, '有 author 的 license 通过校验');
+    ok(lib.validateInitValues(Object.assign({}, baseValid, { license: 'not valid' })).some(function (e) { return e.indexOf('license must be an SPDX identifier') >= 0; }), 'license 必须是合法 SPDX 标识');
+    var noAuthorDir = path.join(TMP, 'init-license-no-author');
+    var noAuthorRes = lib.initProject({ projectDir: noAuthorDir, install: false, packageName: 'license-no-author', toolpkgId: 'com.demo.la', displayName: 'No Author', author: '', license: 'MIT' });
+    ok(!noAuthorRes.ok && noAuthorRes.errors.some(function (e) { return e === 'author is required when a license is set'; }), 'license 无 author 时 initProject 拒绝');
+    ok(!fs.existsSync(noAuthorDir), 'license 无 author 不创建目录');
     ok(!lib.parseManifestExtras('{bad').ok, 'manifestExtras 拒绝非法 JSON');
     ok(!lib.parseManifestExtras('{"unknown":[]}').ok, 'manifestExtras 拒绝未知顶层字段');
 
     var cliInit3 = path.join(TMP, 'init-cli-fields');
     var fieldsPath = path.join(TMP, 'init-extra-fields.json');
-    fs.writeFileSync(fieldsPath, JSON.stringify({ resources: [{ key: 'icon', path: 'assets/icon.svg', mime: 'image/svg+xml' }] }, null, 2));
-    var cliInitRun3 = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliInit3, '--no-input', '--no-install', '--name', 'fields-cli', '--id', 'com.demo.fieldscli', '--display-name', 'Fields CLI', '--author', 'Alice', '--description', 'CLI description', '--version', '2.0.0', '--api-version', '1.0.1', '--logo', 'icon', '--manifest-fields', fieldsPath], { encoding: 'utf8' });
+    var cliLogoSource = path.join(TMP, 'cli-icon.svg');
+    fs.writeFileSync(cliLogoSource, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    fs.writeFileSync(fieldsPath, JSON.stringify({ resources: [{ key: 'notes', path: 'docs/notes.txt', mime: 'text/plain' }] }, null, 2));
+    var cliInitRun3 = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliInit3, '--no-input', '--no-install', '--name', 'fields-cli', '--id', 'com.demo.fieldscli', '--display-name', 'Fields CLI', '--author', 'Alice', '--description', 'CLI description', '--version', '2.0.0', '--api-version', '2.0.1', '--logo', cliLogoSource, '--manifest-fields', fieldsPath], { encoding: 'utf8' });
     equal(cliInitRun3.status, 0, 'CLI init 新字段 flags 成功', (cliInitRun3.stderr || '').slice(-300));
     if (cliInitRun3.status === 0) {
         var cliFieldsManifest = JSON.parse(fs.readFileSync(path.join(cliInit3, 'manifest.json'), 'utf8'));
         equal(cliFieldsManifest.description.zh, 'CLI description', 'CLI --description 生效');
         equal(cliFieldsManifest.version, '2.0.0', 'CLI --version 生效');
-        equal(cliFieldsManifest.api_version, '1.0.1', 'CLI --api-version 生效');
-        equal(cliFieldsManifest.logo, 'icon', 'CLI --logo 生效');
-        equal(cliFieldsManifest.resources[0].key, 'icon', 'CLI --manifest-fields 写入 resources');
+        equal(cliFieldsManifest.api_version, '2.0.1', 'CLI --api-version 生效');
+        equal(cliFieldsManifest.logo, 'logo', 'CLI --logo 接受文件路径');
+        equal(cliFieldsManifest.resources.length, 2, 'CLI 把 logo 加入 resources');
+        equal(cliFieldsManifest.resources[0].key, 'notes', 'CLI --manifest-fields 写入 resources');
+        equal(cliFieldsManifest.resources[1].path, 'assets/cli-icon.svg', 'CLI logo 复制到 assets');
+        ok(fs.existsSync(path.join(cliInit3, 'assets/cli-icon.svg')), 'CLI 复制的 logo 文件存在');
         var cliFieldsPkg = JSON.parse(fs.readFileSync(path.join(cliInit3, 'package.json'), 'utf8'));
         equal(cliFieldsPkg.version, '2.0.0', 'CLI init 同步 package.json version');
         equal(cliFieldsPkg.description, 'CLI description', 'CLI init 同步 package.json description');
     }
+    var cliLicenseNoAuthor = path.join(TMP, 'init-cli-license-no-author');
+    var cliLicenseRun = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliLicenseNoAuthor, '--no-input', '--no-install', '--name', 'license-no-author', '--license', 'MIT'], { encoding: 'utf8' });
+    equal(cliLicenseRun.status, 1, 'CLI --license 无 author 退出 1');
+    ok((cliLicenseRun.stderr || '').indexOf('author is required when a license is set') >= 0, 'CLI --license 无 author 报错');
+    ok(!fs.existsSync(cliLicenseNoAuthor), 'CLI --license 无 author 不创建目录');
 
     // 21. TUI：manifestExtras JSON 校验与编辑
     var pair4 = makeTuiPair();
-    var pending4 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair4.input, pair4.output);
-    pair4.input.write('\t'.repeat(8) + bs.repeat(2) + 'not-json' + '\r');
+    var pending4 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair4.input, pair4.output);
+    pair4.input.write('\t'.repeat(9) + bs.repeat(2) + 'not-json' + '\r');
     await new Promise(function (resolve) { setTimeout(resolve, 30); });
     ok(pair4.input.isRaw === true, 'TUI 额外字段 JSON 非法时保持交互');
     ok(pair4.text.indexOf('extra manifest fields are not valid JSON') >= 0, 'TUI 显示额外字段 JSON 错误');
@@ -594,6 +650,47 @@ async function run() {
     var tuiRes4 = await withTimeout(pending4, 3000);
     ok(tuiRes4 !== null, 'TUI 修正额外字段 JSON 后返回结果');
     if (tuiRes4 !== null) equal(JSON.stringify(tuiRes4.manifestExtras), JSON.stringify({ resources: [] }), 'TUI 返回编辑后的 manifestExtras');
+
+    // 21b. TUI：license 需要 author 时跳到 author 字段
+    var pair5 = makeTuiPair();
+    var pending5 = tuiMod.runInitTui({ packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} }, pair5.input, pair5.output);
+    pair5.input.write('\t'.repeat(4) + 'MIT' + '\r');
+    await new Promise(function (resolve) { setTimeout(resolve, 30); });
+    ok(pair5.input.isRaw === true, 'TUI license 缺 author 时保持交互');
+    ok(pair5.text.indexOf('author is required when a license is set') >= 0, 'TUI 显示 license 需要 author');
+    pair5.input.write('Alice' + '\r');
+    var tuiRes5 = await withTimeout(pending5, 3000);
+    ok(tuiRes5 !== null, 'TUI 补 author 后返回结果');
+    if (tuiRes5 !== null) {
+        equal(tuiRes5.license, 'MIT', 'TUI 保留 license');
+        equal(tuiRes5.author, 'Alice', 'TUI 补 author');
+    }
+
+    // 22. license：SPDX 下载（本地 HTTP）、占位符填充、版权头与错误
+    var http = require('http');
+    var licenseServer = http.createServer(function (req, res) {
+        if (req.url === '/details/MIT.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ licenseId: 'MIT', licenseText: 'Copyright (c) <year> <copyright holders>\n' }));
+        } else {
+            res.writeHead(404);
+            res.end('not found');
+        }
+    });
+    await new Promise(function (resolve) { licenseServer.listen(0, '127.0.0.1', resolve); });
+    try {
+        var licenseBase = 'http://127.0.0.1:' + licenseServer.address().port + '/details/';
+        var downloaded = await lib.downloadLicense('MIT', { baseUrl: licenseBase });
+        equal(downloaded.licenseId, 'MIT', 'downloadLicense 返回 SPDX licenseId');
+        ok(downloaded.licenseText.indexOf('<year>') >= 0, 'downloadLicense 返回 licenseText');
+        equal(lib.fillLicenseText(downloaded.licenseText, { year: '2026', author: 'Alice', program: 'demo' }), 'Copyright (c) 2026 Alice\n', 'fillLicenseText 填年份与作者');
+        equal(lib.buildCopyrightHeader('MIT', 'Alice', '2026'), '// SPDX-FileCopyrightText: 2026 Alice\n// SPDX-License-Identifier: MIT\n\n', 'buildCopyrightHeader 生成两行 SPDX 头');
+        var notFound = false;
+        try { await lib.downloadLicense('NOPE', { baseUrl: licenseBase }); } catch (e) { notFound = String(e).indexOf('SPDX returned HTTP 404') >= 0; }
+        ok(notFound, 'downloadLicense 对 404 给出 HTTP 错误');
+    } finally {
+        await new Promise(function (resolve) { licenseServer.close(resolve); });
+    }
 
     console.log('');
     if (failures.length > 0) {

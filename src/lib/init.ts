@@ -12,10 +12,11 @@
  * 复制完会补 scripts 和 devDependencies，并按 install 选项决定是否跑 npm install。
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { NODE_OPERIT_PACKAGE } from './contract';
 import { installDependencies } from './dependencies';
+import { buildCopyrightHeader, fillLicenseText } from './license';
 
 export const OPM_PACKAGE = '@serveryyswys/opm';
 export const INIT_TEMPLATE = 'hello';
@@ -29,9 +30,11 @@ export interface InitValues {
     /** manifest.version 与 package.json 的 version */
     version: string;
     author: string;
-    /** 模板只支持 ToolPkg API 1.0.0 / 1.0.1（v100+ 类型） */
+    /** 可选 SPDX 许可证标识；非空时 author 必填，写 package.json.license 并在 src/main.ts 加版权头 */
+    license: string;
+    /** manifest.api_version；任意语义化版本，默认 1.0.0 */
     apiVersion: string;
-    /** resources[].key；留空表示不写 manifest.logo */
+    /** 可选 logo 文件路径；init 会复制进工程并登记 resources[]，manifest.logo 写生成的 resource key */
     logo: string;
     /** 其余 manifest 顶层字段（subpackages/resources/wasm_modules/workflow_templates/workspace_templates/requires/public_api） */
     manifestExtras: Record<string, unknown>;
@@ -50,6 +53,9 @@ export interface InitOptions {
     description?: string;
     version?: string;
     author?: string;
+    license?: string;
+    /** SPDX licenseText；CLI 下载后传入，initProject 本身不访问网络 */
+    licenseText?: string;
     apiVersion?: string;
     logo?: string;
     manifestExtras?: Record<string, unknown>;
@@ -122,12 +128,21 @@ export function validateVersion(value: string): string | null {
 }
 
 export function validateApiVersion(value: string): string | null {
-    if (value !== '1.0.0' && value !== '1.0.1') return 'api version must be 1.0.0 or 1.0.1 for the hello template';
+    if (!SEMVER.test(value)) return 'api version must be a semantic version such as 1.0.0';
     return null;
 }
 
 export function validateLogo(value: string): string | null {
     if (/[\r\n]/.test(value)) return 'logo must be a single line';
+    return null;
+}
+
+export function validateLicense(value: string): string | null {
+    if (value.trim() === '') return null;
+    if (/[\r\n]/.test(value)) return 'license must be a single line';
+    if (!/^[A-Za-z0-9][A-Za-z0-9.+\-:]*$/.test(value)) {
+        return 'license must be an SPDX identifier without spaces, such as MIT or Apache-2.0';
+    }
     return null;
 }
 
@@ -184,6 +199,7 @@ export function validateInitValues(values: InitValues): string[] {
         validateDescription(values.description),
         validateVersion(values.version),
         validateAuthor(values.author),
+        validateLicense(values.license),
         validateApiVersion(values.apiVersion),
         validateLogo(values.logo)
     ];
@@ -192,18 +208,8 @@ export function validateInitValues(values: InitValues): string[] {
     }
     const extrasErrors = validateManifestExtras(values.manifestExtras);
     for (const item of extrasErrors) errors.push(item);
-    if (extrasErrors.length === 0 && values.logo.trim() !== '') {
-        const resources = values.manifestExtras.resources;
-        let found = false;
-        if (Array.isArray(resources)) {
-            for (const item of resources) {
-                if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
-                    const key = (item as Record<string, unknown>).key;
-                    if (typeof key === 'string' && key.toLowerCase() === values.logo.trim().toLowerCase()) found = true;
-                }
-            }
-        }
-        if (!found) errors.push('logo must reference a resources[].key: ' + values.logo);
+    if (values.license.trim() !== '' && values.author.trim() === '') {
+        errors.push('author is required when a license is set');
     }
     return errors;
 }
@@ -266,6 +272,11 @@ export function defaultInitValues(projectDir: string): InitValues {
         else if (Array.isArray(existingManifest.author) && typeof existingManifest.author[0] === 'string') author = existingManifest.author[0];
     }
 
+    let license = '';
+    if (existingPackage !== null && typeof existingPackage.license === 'string' && validateLicense(existingPackage.license) === null) {
+        license = existingPackage.license;
+    }
+
     let description = existingManifest === null ? null : localizedText(existingManifest.description);
     if (description === null && templateManifest !== null) description = localizedText(templateManifest.description);
 
@@ -289,7 +300,21 @@ export function defaultInitValues(projectDir: string): InitValues {
     }
 
     let logo = '';
-    if (existingManifest !== null && typeof existingManifest.logo === 'string') logo = existingManifest.logo;
+    if (existingManifest !== null && typeof existingManifest.logo === 'string') {
+        // manifest.logo 是 resources[].key；init 的输入是文件路径，所以从已登记的 resources 反查路径。
+        const logoKey = existingManifest.logo.toLowerCase();
+        const resources = existingManifest.resources;
+        if (Array.isArray(resources)) {
+            for (const item of resources) {
+                if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+                const rec = item as Record<string, unknown>;
+                if (typeof rec.key === 'string' && rec.key.toLowerCase() === logoKey && typeof rec.path === 'string') {
+                    logo = rec.path;
+                    break;
+                }
+            }
+        }
+    }
 
     return {
         packageName: packageName,
@@ -298,6 +323,7 @@ export function defaultInitValues(projectDir: string): InitValues {
         description: description === null ? '' : description,
         version: version,
         author: author,
+        license: license,
         apiVersion: apiVersion,
         logo: logo,
         manifestExtras: collectManifestExtras(existingManifest)
@@ -364,7 +390,7 @@ function replaceTemplateWords(text: string, values: InitValues, forSource: boole
     return work;
 }
 
-function buildTemplateManifest(templateText: string, values: InitValues): string {
+function buildTemplateManifest(templateText: string, values: InitValues, logoKey: string | undefined): string {
     const manifest = JSON.parse(templateText) as Record<string, unknown>;
     manifest.toolpkg_id = values.toolpkgId;
     manifest.display_name = { zh: values.displayName, en: values.displayName, default: values.displayName };
@@ -374,8 +400,8 @@ function buildTemplateManifest(templateText: string, values: InitValues): string
     manifest.api_version = values.apiVersion;
     if (values.author.trim() === '') delete manifest.author;
     else manifest.author = [values.author];
-    if (values.logo.trim() === '') delete manifest.logo;
-    else manifest.logo = values.logo;
+    if (logoKey === undefined) delete manifest.logo;
+    else manifest.logo = logoKey;
     for (const key of Object.keys(values.manifestExtras)) {
         manifest[key] = values.manifestExtras[key];
     }
@@ -388,6 +414,8 @@ function buildTemplatePackageJson(templateText: string, values: InitValues, proj
     pkg.version = values.version;
     if (values.description.trim() === '') delete pkg.description;
     else pkg.description = values.description;
+    if (values.license.trim() === '') delete pkg.license;
+    else pkg.license = values.license;
     const scripts = pkg.scripts !== null && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
         ? pkg.scripts as Record<string, unknown> : {} as Record<string, unknown>;
     // opm 默认用目录名做产物名；npm 包名和目录名不同时用 --out 对齐 README 里的产物路径。
@@ -400,7 +428,7 @@ function buildTemplatePackageJson(templateText: string, values: InitValues, proj
 
 interface TemplateFile { rel: string; content: Buffer | string; }
 
-function renderTemplate(values: InitValues, projectDir: string): TemplateFile[] {
+function renderTemplate(values: InitValues, projectDir: string, logoKey: string | undefined, licenseText: string | undefined, copyrightHeader: string, copyrightYear: string): TemplateFile[] {
     const root = templateRoot();
     if (!existsSync(root)) {
         throw new Error('built-in template not found: ' + root);
@@ -411,7 +439,7 @@ function renderTemplate(values: InitValues, projectDir: string): TemplateFile[] 
     for (const rel of rels) {
         const raw = readFileSync(join(root, rel));
         if (rel === 'manifest.json') {
-            rendered.push({ rel: rel, content: buildTemplateManifest(raw.toString('utf8'), values) });
+            rendered.push({ rel: rel, content: buildTemplateManifest(raw.toString('utf8'), values, logoKey) });
             continue;
         }
         if (raw.includes(0)) {
@@ -423,7 +451,13 @@ function renderTemplate(values: InitValues, projectDir: string): TemplateFile[] 
             rendered.push({ rel: rel, content: buildTemplatePackageJson(text, values, projectDir) });
             continue;
         }
-        rendered.push({ rel: rel, content: replaceTemplateWords(text, values, /\.ts$/.test(rel)) });
+        let content = replaceTemplateWords(text, values, /\.ts$/.test(rel));
+        if (rel === 'src/main.ts' && copyrightHeader !== '') content = copyrightHeader + content;
+        rendered.push({ rel: rel, content: content });
+    }
+    if (values.license.trim() !== '' && licenseText !== undefined) {
+        const filled = fillLicenseText(licenseText, { year: copyrightYear, author: values.author, program: values.packageName });
+        rendered.push({ rel: 'LICENSE', content: filled.endsWith('\n') ? filled : filled + '\n' });
     }
     return rendered;
 }
@@ -455,11 +489,105 @@ function mergeExistingPackage(packagePath: string, values: InitValues): 'updated
     pkg.devDependencies = devDependencies;
     if (pkg.name === undefined) { pkg.name = values.packageName; changed = true; }
     if (pkg.private === undefined) { pkg.private = true; changed = true; }
+    if (values.license.trim() !== '' && pkg.license === undefined) { pkg.license = values.license; changed = true; }
     if (changed) {
         writeJson(packagePath, pkg);
         return 'updated';
     }
     return 'unchanged';
+}
+
+interface LogoPlan { key: string; manifestExtras: Record<string, unknown>; copy: TemplateFile | null; }
+interface LogoPlanResult { plan?: LogoPlan; error?: string; }
+
+const LOGO_MIME: Record<string, string> = {
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp'
+};
+
+function normalizeResourcePath(value: string): string {
+    return value.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function projectRelativeFile(projectDir: string, source: string): string | null {
+    const rel = relative(projectDir, source);
+    if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return null;
+    return rel.split(sep).join('/');
+}
+
+/** 把 init 的 logo 路径变成 manifest 可用的 resources[].key；工程外的文件复制到 assets/。 */
+function prepareLogo(projectDir: string, logoInput: string, extras: Record<string, unknown>, overwrite: boolean): LogoPlanResult {
+    const raw = logoInput.trim();
+    let source = isAbsolute(raw) ? resolve(raw) : resolve(projectDir, raw);
+    if (!existsSync(source)) {
+        const fromCwd = resolve(process.cwd(), raw);
+        if (existsSync(fromCwd)) source = fromCwd;
+    }
+    if (!existsSync(source)) return { error: 'logo file not found: ' + raw };
+    let stat;
+    try {
+        stat = statSync(source);
+    } catch (e) {
+        return { error: 'cannot read logo file ' + raw + ': ' + (e instanceof Error ? e.message : String(e)) };
+    }
+    if (!stat.isFile()) return { error: 'logo must be a file: ' + raw };
+    const mime = LOGO_MIME[extname(source).toLowerCase()];
+    if (mime === undefined) return { error: 'logo must be an SVG, PNG, JPEG or WebP file: ' + raw };
+
+    const inside = projectRelativeFile(projectDir, source);
+    let projectPath: string;
+    let copy: TemplateFile | null = null;
+    if (inside !== null) {
+        projectPath = inside;
+    } else {
+        projectPath = 'assets/' + basename(source);
+        const dest = join(projectDir, projectPath);
+        const content = readFileSync(source);
+        if (existsSync(dest)) {
+            const existingContent = readFileSync(dest);
+            if (!existingContent.equals(content)) {
+                if (!overwrite) return { error: 'logo destination already exists with different content: ' + projectPath + ' (use --overwrite to replace it)' };
+                copy = { rel: projectPath, content: content };
+            }
+        } else {
+            copy = { rel: projectPath, content: content };
+        }
+    }
+
+    const resources: unknown[] = Array.isArray(extras.resources) ? extras.resources.slice() : [];
+    let key: string | null = null;
+    for (const item of resources) {
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.key === 'string' && rec.key.trim() !== '' && typeof rec.path === 'string' && normalizeResourcePath(rec.path) === projectPath) {
+            key = rec.key;
+            break;
+        }
+    }
+    if (key === null) {
+        const taken = new Set<string>();
+        for (const item of resources) {
+            if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+                const rec = item as Record<string, unknown>;
+                if (typeof rec.key === 'string') taken.add(rec.key.toLowerCase());
+            }
+        }
+        let candidate = 'logo';
+        let n = 2;
+        while (taken.has(candidate.toLowerCase())) {
+            candidate = 'logo_' + n;
+            n += 1;
+        }
+        resources.push({ key: candidate, path: projectPath, mime: mime });
+        key = candidate;
+    }
+    const manifestExtras: Record<string, unknown> = {};
+    for (const k of Object.keys(extras)) manifestExtras[k] = extras[k];
+    manifestExtras.resources = resources;
+    return { plan: { key: key, manifestExtras: manifestExtras, copy: copy } };
 }
 
 export function initProject(options: InitOptions): InitResult {
@@ -481,6 +609,7 @@ export function initProject(options: InitOptions): InitResult {
         description: options.description !== undefined ? options.description : defaults.description,
         version: options.version !== undefined ? options.version : defaults.version,
         author: options.author !== undefined ? options.author : defaults.author,
+        license: options.license !== undefined ? options.license : defaults.license,
         apiVersion: options.apiVersion !== undefined ? options.apiVersion : defaults.apiVersion,
         logo: options.logo !== undefined ? options.logo : defaults.logo,
         manifestExtras: options.manifestExtras !== undefined ? options.manifestExtras : defaults.manifestExtras
@@ -490,9 +619,26 @@ export function initProject(options: InitOptions): InitResult {
         return { ok: false, created: created, updated: updated, unchanged: unchanged, notes: notes, errors: invalid, nextSteps: nextSteps, values: values, template: INIT_TEMPLATE };
     }
 
+    let logoKey: string | undefined = undefined;
+    let logoCopy: TemplateFile | null = null;
+    if (values.logo.trim() !== '') {
+        const planned = prepareLogo(projectDir, values.logo, values.manifestExtras, overwrite);
+        if (planned.plan === undefined) {
+            errors.push(planned.error === undefined ? 'invalid logo: ' + values.logo : planned.error);
+            return { ok: false, created: created, updated: updated, unchanged: unchanged, notes: notes, errors: errors, nextSteps: nextSteps, values: values, template: INIT_TEMPLATE };
+        }
+        values.manifestExtras = planned.plan.manifestExtras;
+        logoKey = planned.plan.key;
+        logoCopy = planned.plan.copy;
+    }
+    const licenseText = values.license.trim() !== '' && options.licenseText !== undefined && options.licenseText.trim() !== '' ? options.licenseText : undefined;
+    const copyrightYear = String(new Date().getFullYear());
+    const copyrightHeader = values.license.trim() === '' ? '' : buildCopyrightHeader(values.license.trim(), values.author, copyrightYear);
+
     let rendered: TemplateFile[];
     try {
-        rendered = renderTemplate(values, projectDir);
+        rendered = renderTemplate(values, projectDir, logoKey, licenseText, copyrightHeader, copyrightYear);
+        if (logoCopy !== null) rendered.push(logoCopy);
     } catch (e) {
         errors.push('cannot read the built-in template: ' + (e instanceof Error ? e.message : String(e)));
         return { ok: false, created: created, updated: updated, unchanged: unchanged, notes: notes, errors: errors, nextSteps: nextSteps, values: values, template: INIT_TEMPLATE };
@@ -515,6 +661,14 @@ export function initProject(options: InitOptions): InitResult {
             continue;
         }
         if (existed && !overwrite) {
+            if (file.rel === 'src/main.ts' && copyrightHeader !== '' && typeof file.content === 'string') {
+                const existingText = readFileSync(dest, 'utf8');
+                if (existingText.indexOf('SPDX-License-Identifier:') < 0) {
+                    writeFileSync(dest, copyrightHeader + existingText, 'utf8');
+                    updated.push(file.rel);
+                    continue;
+                }
+            }
             unchanged.push(file.rel);
             continue;
         }
@@ -537,6 +691,12 @@ export function initProject(options: InitOptions): InitResult {
 
     notes.push('scaffolded from the built-in template "' + INIT_TEMPLATE + '"');
     notes.push('package name: ' + values.packageName + '; toolpkg id: ' + values.toolpkgId + '; display name: ' + values.displayName);
+    if (logoKey !== undefined) notes.push('logo: ' + logoKey + ' -> ' + values.logo);
+    if (values.license.trim() !== '') {
+        notes.push(licenseText === undefined
+            ? 'license: ' + values.license + '; LICENSE text was not provided, so LICENSE was not written'
+            : 'license: ' + values.license + '; LICENSE text from SPDX');
+    }
 
     let installOutput = '';
     if (install) {

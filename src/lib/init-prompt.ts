@@ -13,6 +13,7 @@ import {
     validateToolpkgId,
     validateDisplayName,
     validateAuthor,
+    validateLicense,
     validateDescription,
     validateVersion,
     validateApiVersion,
@@ -33,10 +34,11 @@ const FIELDS: PromptField[] = [
     { key: 'toolpkgId', label: 'ToolPkg id', validate: validateToolpkgId },
     { key: 'displayName', label: 'Display name', validate: validateDisplayName },
     { key: 'author', label: 'Author', validate: validateAuthor },
+    { key: 'license', label: 'License (SPDX id, optional)', validate: validateLicense },
     { key: 'description', label: 'Description', validate: validateDescription },
     { key: 'version', label: 'Version', validate: validateVersion },
     { key: 'apiVersion', label: 'API version', validate: validateApiVersion },
-    { key: 'logo', label: 'Logo resource key', validate: validateLogo }
+    { key: 'logo', label: 'Logo file path (optional)', validate: validateLogo }
 ];
 
 export async function promptInitValues(defaults: InitValues): Promise<InitValues | null> {
@@ -54,6 +56,7 @@ export async function promptInitValues(defaults: InitValues): Promise<InitValues
             toolpkgId: defaults.toolpkgId,
             displayName: defaults.displayName,
             author: defaults.author,
+            license: defaults.license,
             description: defaults.description,
             version: defaults.version,
             apiVersion: defaults.apiVersion,
@@ -85,17 +88,17 @@ export async function promptInitValues(defaults: InitValues): Promise<InitValues
             }
             console.log(style.red(parsed.error));
         }
-        // logo 必须引用 manifestExtras.resources 里的 key；它要等额外字段解析完才能校验。
-        while (validateInitValues(values).length > 0) {
-            console.log(style.red(validateInitValues(values)[0]));
-            const answer = await rl.question('Logo resource key ' + (values.logo === '' ? '[none]' : '[' + values.logo + ']') + ': ');
-            const candidate = answer.trim() === '' ? values.logo : answer.trim();
-            const error = validateLogo(candidate);
+        // 唯一跨字段规则：设置 license 时 author 必填；提示完 author 后在这里补齐。
+        while (values.license.trim() !== '' && values.author.trim() === '') {
+            console.log(style.red('author is required when a license is set'));
+            const answer = await rl.question('Author [none]: ');
+            const candidate = answer.trim();
+            const error = validateAuthor(candidate);
             if (error !== null) {
                 console.log(style.red(error));
                 continue;
             }
-            values.logo = candidate;
+            if (candidate !== '') values.author = candidate;
         }
         console.log('');
         return values;

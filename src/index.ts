@@ -21,12 +21,15 @@ export {
     validateDescription,
     validateVersion,
     validateAuthor,
+    validateLicense,
     validateApiVersion,
     validateLogo,
     validateManifestExtras,
     parseManifestExtras
 } from './lib/init';
 export type { InitOptions, InitResult, InitValues, ParsedManifestExtras } from './lib/init';
+export { downloadLicense, fillLicenseText, buildCopyrightHeader, SPDX_LICENSE_DETAILS_URL } from './lib/license';
+export type { LicenseDownload, LicenseDownloadOptions, LicenseTextValues } from './lib/license';
 export { auditDependencies, installDependencies } from './lib/dependencies';
 export type { DependencyAudit } from './lib/dependencies';
 export type { VersionReport } from './lib/version';
