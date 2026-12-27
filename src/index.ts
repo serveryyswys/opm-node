@@ -51,8 +51,8 @@ export { opmHome, ensureOpmHome, configFile, readConfig, writeConfig } from './l
 export type { OpmConfig } from './lib/store';
 export { credentialsFile, encryptCredentialsText, decryptCredentialsText, loadCredentials, saveCredentials, clearCredentials } from './lib/secure-store';
 export type { GithubUser, GithubCredentials, MarketSession, AuthCredentials } from './lib/account-types';
-export { loginOperitDeveloper, requireCredentials, githubCredentials, ensureMarketSession, openBrowser } from './lib/auth';
-export type { LoginOptions } from './lib/auth';
+export { loginOperitDeveloper, requireCredentials, githubCredentials, ensureMarketSession, openBrowser, browserCommand } from './lib/auth';
+export type { LoginOptions, BrowserCommand } from './lib/auth';
 export { parseVersion, compareVersions, isApiVersionCompatible } from './lib/semver';
 export { HttpError, USER_AGENT, httpRequest, responseText, requestJson, sha256Hex, downloadBytes } from './lib/http';
 export { marketBase, staticMarketBase, fnv1a32Hex, normalizeMarketArtifactId, marketEntryLogin, marketEntryRuntimeId, marketEntryVersion, marketAssetForVersion, fetchMarketManifest, listMarketPackages, getMarketEntry, resolveMarketPackage, selectCompatibleVersion, exchangeMarketSession, listMyEntries, getMyEntryDetail, findOwnedEntry, publishMarketEntry, publishMarketVersion, updateMarketEntry, withdrawMarketEntry, downloadMarketAsset } from './lib/market';

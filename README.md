@@ -168,6 +168,7 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 opm locale                     # 显示当前语言
 opm locale set zh-CN           # en / zh-CN / auto；auto（或 FollowSystem 等别名）跟随系统语言
 opm login                      # 通过浏览器完成 Operit 开发者 GitHub 登录
+opm whoami                     # 输出当前登录的 GitHub 登录名；未登录时退出 1
 ```
 
 配置在 `$OPM_HOME/config.json`（`OPM_HOME` 未设置时为 `~/.opm`）。`opm login` 走 Operit 的 GitHub OAuth broker，登录后再换取市场开发者会话。GitHub token 与市场会话一起用 AES-256-GCM 加密写入 `$OPM_HOME/credentials.enc.json`（权限 0600），明文不落盘；主密钥由系统保管：Windows DPAPI（当前用户）、macOS Keychain、Linux `secret-tool`（没有 `secret-tool` 时写 0600 的 `master.key`）。`OPM_MASTER_KEY` 只用于测试或受控 CI。

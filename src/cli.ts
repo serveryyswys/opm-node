@@ -27,7 +27,7 @@ import { promptInitValues } from './lib/init-prompt';
 import { runInitTui } from './lib/init-tui';
 import { style, errorLabel, warnLabel, noteLabel, indent } from './lib/ui';
 import { t, setLocaleSetting, resolveLocale, localeSetting, normalizeLocaleSetting } from './lib/locale';
-import { loginOperitDeveloper } from './lib/auth';
+import { loginOperitDeveloper, requireCredentials } from './lib/auth';
 import { publishProject, editPackage, unpublishProject } from './lib/publish';
 import type { PackageFields } from './lib/publish';
 import { installMarketPackage, installAllMarketPackages, uninstallMarketPackage } from './lib/install';
@@ -91,6 +91,9 @@ function usage(): string {
         cmd('opm login'),
         '      Sign in to an Operit developer account through the GitHub OAuth broker.',
         '      Tokens are stored encrypted for the current OS user.',
+        '',
+        cmd('opm whoami'),
+        '      Print the GitHub login of the signed-in Operit developer account.',
         '',
         cmd('opm publish [dir] [--local] [--tui] [--title <text>] [--description <text>]'),
         '             [--detail <text>] [--category <id>] [--allow-public-updates <true|false>]',
@@ -427,6 +430,11 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'login') {
         const credentials = await loginOperitDeveloper();
         console.log(t('login.success', { login: credentials.github.user.login }));
+        return 0;
+    }
+
+    if (command === 'whoami') {
+        console.log(requireCredentials().github.user.login);
         return 0;
     }
 

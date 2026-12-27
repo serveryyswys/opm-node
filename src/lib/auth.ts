@@ -19,11 +19,20 @@ function brokerBase(options: LoginOptions): string {
     return (options.brokerBaseUrl || marketBase()).replace(/\/+$/, '');
 }
 
+export interface BrowserCommand {
+    command: string;
+    args: string[];
+}
+
+/** 生成打开授权页的命令；Windows 直接用 explorer.exe，避免 cmd 把 URL 查询串里的 & 当成命令分隔符。 */
+export function browserCommand(url: string, platform: NodeJS.Platform = process.platform): BrowserCommand {
+    if (platform === 'win32') return { command: 'explorer.exe', args: [url] };
+    return { command: platform === 'darwin' ? 'open' : 'xdg-open', args: [url] };
+}
+
 export function openBrowser(url: string): void {
-    const platform = process.platform;
-    const command = platform === 'win32' ? 'cmd.exe' : platform === 'darwin' ? 'open' : 'xdg-open';
-    const args = platform === 'win32' ? ['/d', '/s', '/c', 'start', '', url] : [url];
-    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    const launch = browserCommand(url);
+    const child = spawn(launch.command, launch.args, { detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => { /* 用户仍可手动复制已打印的 URL */ });
     child.unref();
 }
@@ -52,6 +61,8 @@ function waitForCallback(server: http.Server, transactionId: string, timeoutMs: 
             reject(new Error(t('login.timeout')));
         }, timeoutMs);
         const onRequest = (req: http.IncomingMessage, res: http.ServerResponse): void => {
+            // 回环回调是一次性的：告知浏览器不要复用连接，登录返回后本地端口可以立即关闭。
+            res.setHeader('Connection', 'close');
             const address = req.url || '/';
             const parsed = new URL(address, 'http://127.0.0.1');
             if (parsed.pathname !== '/oauth/github/complete') {
@@ -142,7 +153,12 @@ export async function loginOperitDeveloper(options: LoginOptions = {}): Promise<
         saveCredentials(credentials);
         return credentials;
     } finally {
-        server.close();
+        // server.close() 只停止监听；浏览器/HTTP agent 的 keep-alive 连接会让进程继续存活。
+        // 等关闭完成并主动断开剩余连接，登录命令返回后不留下本地回环服务器。
+        await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            server.closeAllConnections();
+        });
     }
 }
 

@@ -263,7 +263,7 @@ module.exports = async function (ctx) {
                 mock.oauthTx = 'tx-' + (mock.nextId++);
                 sendJson(res, 200, {
                     ok: true, transactionId: mock.oauthTx, deliveryCredential: 'delivery-' + mock.oauthTx,
-                    authorizationUrl: base + '/authorize?transactionId=' + mock.oauthTx,
+                    authorizationUrl: base + '/authorize?transactionId=' + mock.oauthTx + '&scope=read%3Auser&redirect_uri=' + encodeURIComponent(startBody.completionRedirectUri),
                     completionRedirectUri: startBody.completionRedirectUri, expiresAt: Date.now() + 600000
                 });
                 return;
@@ -504,8 +504,22 @@ module.exports = async function (ctx) {
         });
         // 29. OAuth broker：state 不匹配被忽略、成功换取市场会话、denied 与 timeout
         lib.clearCredentials();
+        var authUrlWithQuery = 'https://github.com/login/oauth/authorize?client_id=abc&redirect_uri=' + encodeURIComponent('http://127.0.0.1:1234/oauth/github/complete') + '&state=xyz&scope=read%3Auser';
+        var winLaunch = lib.browserCommand(authUrlWithQuery, 'win32');
+        equal(winLaunch.command, 'explorer.exe', 'Windows 打开授权页直接调用 explorer.exe，不经 cmd');
+        equal(winLaunch.args.length, 1, 'Windows 打开授权页只传 URL 一个参数');
+        equal(winLaunch.args[0], authUrlWithQuery, 'Windows 启动参数保留含 & 的完整授权 URL');
+        ok(winLaunch.args[0].indexOf('&state=xyz') >= 0, 'Windows 授权 URL 的 & 查询参数不被截断');
+        var macLaunch = lib.browserCommand(authUrlWithQuery, 'darwin');
+        equal(macLaunch.command, 'open', 'macOS 打开授权页使用 open');
+        equal(macLaunch.args[0], authUrlWithQuery, 'macOS 保留完整授权 URL');
+        var linuxLaunch = lib.browserCommand(authUrlWithQuery, 'linux');
+        equal(linuxLaunch.command, 'xdg-open', 'Linux 打开授权页使用 xdg-open');
+        equal(linuxLaunch.args[0], authUrlWithQuery, 'Linux 保留完整授权 URL');
         var openedUrls = [];
         var wrongTxStatus = 0;
+        var goodCallbackConnection = '';
+        var loginStartedAt = Date.now();
         var loginResult = await withTimeout(lib.loginOperitDeveloper({
             brokerBaseUrl: base + '/api',
             timeoutMs: 4000,
@@ -520,12 +534,14 @@ module.exports = async function (ctx) {
                     var good = new URL(completion.toString());
                     good.searchParams.set('transactionId', mock.oauthTx);
                     good.searchParams.set('status', 'complete');
-                    http.get(good.toString(), function (response) { response.resume(); }).on('error', function () {});
+                    http.get(good.toString(), function (response) { goodCallbackConnection = String(response.headers.connection || ''); response.resume(); }).on('error', function () {});
                 }, 60);
             }
         }), 6000);
+        ok(Date.now() - loginStartedAt < 4000, 'login 完成后立即关闭本地 OAuth 服务器，不等待 keep-alive 超时', String(Date.now() - loginStartedAt));
+        equal(goodCallbackConnection, 'close', 'OAuth 回调响应要求浏览器关闭连接');
         equal(openedUrls.length, 1, 'login 打开一次授权 URL');
-        equal(openedUrls[0], base + '/authorize?transactionId=' + mock.oauthTx, 'login 打开 broker 返回的 authorizationUrl');
+        equal(openedUrls[0], base + '/authorize?transactionId=' + mock.oauthTx + '&scope=read%3Auser&redirect_uri=' + encodeURIComponent(mock.oauthStart.completionRedirectUri), 'login 打开 broker 返回的完整 authorizationUrl（含 & 查询串）');
         ok(/^http:\/\/127\.0\.0\.1:\d+\/oauth\/github\/complete$/.test(mock.oauthStart.completionRedirectUri), 'login 注册本机 loopback 回调', mock.oauthStart.completionRedirectUri);
         equal(wrongTxStatus, 404, '回调 transactionId 不匹配时返回 404 并继续等待');
         equal(loginResult.github.accessToken, 'gho_secret_token_value', 'login 换取 GitHub access token');
@@ -540,11 +556,17 @@ module.exports = async function (ctx) {
         var afterLoginRaw = fs.readFileSync(lib.credentialsFile(), 'utf8');
         ok(afterLoginRaw.indexOf('gho_secret_token_value') < 0 && afterLoginRaw.indexOf('market-session-secret') < 0, 'login 写入磁盘的凭据仍为密文');
         equal(lib.loadCredentials().github.user.login, 'alice', 'login 后 loadCredentials 可还原');
+        var whoamiLoggedIn = childProcess.spawnSync(process.execPath, [cliPath, 'whoami'], { cwd: TMP, env: process.env, encoding: 'utf8' });
+        equal(whoamiLoggedIn.status, 0, 'CLI opm whoami 登录后退出 0', whoamiLoggedIn.stderr);
+        equal(String(whoamiLoggedIn.stdout).trim(), 'alice', 'CLI opm whoami 输出当前 GitHub 登录名');
         var sessionReuseCount = mock.authRequests.length;
         var reused = await lib.ensureMarketSession();
         equal(reused.session, 'market-session-secret', 'ensureMarketSession 复用已缓存 session');
         equal(mock.authRequests.length, sessionReuseCount, '已缓存市场 session 不重复请求 auth');
         lib.clearCredentials();
+        var whoamiLoggedOut = childProcess.spawnSync(process.execPath, [cliPath, 'whoami'], { cwd: TMP, env: process.env, encoding: 'utf8' });
+        equal(whoamiLoggedOut.status, 1, 'CLI opm whoami 未登录时退出 1');
+        ok(String(whoamiLoggedOut.stderr).indexOf('Not logged in') >= 0, 'CLI opm whoami 未登录时提示先登录', whoamiLoggedOut.stderr);
 
         mock.oauthTx = '';
         var deniedError = '';
@@ -973,7 +995,7 @@ module.exports = async function (ctx) {
         equal(cliConflict.status, 1, 'CLI publish --local --no-input 冲突退出 1');
         ok((cliConflict.stderr || '').indexOf('--local cannot be combined with --no-input') >= 0, 'CLI publish --local --no-input 报冲突原因', cliConflict.stderr);
         var cliHelp = await runCli(['--help'], cliProj);
-        ok(cliHelp.status === 0 && ['login', 'locale', 'publish', 'editpackage', 'unpublish', 'install', 'uninstall'].every(function (name) { return cliHelp.stdout.indexOf(name) >= 0; }), 'CLI help 列出全部新命令', cliHelp.stdout.slice(0, 800));
+        ok(cliHelp.status === 0 && ['login', 'whoami', 'locale', 'publish', 'editpackage', 'unpublish', 'install', 'uninstall'].every(function (name) { return cliHelp.stdout.indexOf(name) >= 0; }), 'CLI help 列出全部新命令', cliHelp.stdout.slice(0, 800));
 
 
 
