@@ -13,6 +13,7 @@
   "files": [
     "dist/",
     "templates/",
+    "types/",
     "README.md",
     "LICENSE",
     "NOTICE"

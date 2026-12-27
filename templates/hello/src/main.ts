@@ -12,11 +12,12 @@
  *   - 一个 XML 渲染 hook：把 <hello_demo>名字</hello_demo> 渲染成一句问候，处理函数为 onXmlRender。
  * API 1.0.0 要求传给注册函数的 handler 必须是模块导出的函数引用，因此两个 handler 用
  * export function 导出，tsc 会把它们编译成 exports.onApplicationCreate / exports.onXmlRender。
- * 注册数据需要能 JSON 序列化，所以 registerUiRoute 的 screen 传归档内路径字符串 "dist/ui/hello.ui.js"。
- * screen 的序列化约束只在 Operit 1 上存在：Operit 1 传函数引用会被拒绝，
- * Operit 2 没有这个约束，函数引用和路径字符串都接受。为了两边通用，示例传路径字符串。
- * 文件末尾的副作用 import "./ui/hello.ui.js" 让编译产物 require 到页面模块：
- * opm 的 TS 模式只从 manifest.main 出发沿 require 链收集文件，页面靠这条 require 进入工具包。
+ * 传给 registerUiRoute 的 screen 由 opm init 按所选 ToolPkg API 版本填入：Operit 1 的
+ * 1.x 声明只接受归档内路径字符串（运行时传函数引用会被拒绝），Operit 2 的 2.0.0/2.0.1
+ * 声明要求 ComposeDslScreen 函数引用，所以 2.x 工程传 helloScreenModule.default。
+ * 对页面模块的 import 让编译产物 require 到页面：opm 的 TS 模式只从 manifest.main 出发沿
+ * require 链收集文件。1.x 工程靠副作用 import "./ui/hello.ui.js" 保留这条 require；
+ * 2.x 工程再用命名空间 import 取 helloScreenModule.default 作为 screen。
  *
  * English
  * This is src/main.ts, compiled by tsc to dist/main.js; manifest.json points main at dist/main.js.
@@ -33,18 +34,19 @@
  * API 1.0.0 requires handlers passed to registration functions to be exported function
  * references, so both handlers are declared with export function; tsc compiles them into
  * exports.onApplicationCreate and exports.onXmlRender.
- * Registration data must be JSON-serializable, so registerUiRoute takes the archive-relative
- * screen path string "dist/ui/hello.ui.js". This serialization constraint exists only on Operit 1:
- * Operit 1 rejects a function reference as screen, while Operit 2 has no such constraint and
- * accepts both a function reference and a path string. The example passes the path string so
- * it runs on both.
- * The side-effect import "./ui/hello.ui.js" at the bottom of this file makes the compiled
- * main.js require the screen module: opm's TypeScript mode collects files by following the
- * require chain from manifest.main, and that require is how the screen enters the tool package.
+ * opm init fills the screen passed to registerUiRoute according to the selected ToolPkg API:
+ * Operit 1's 1.x declarations accept only the archive-relative path string (a function
+ * reference is rejected at runtime), while Operit 2's 2.0.0/2.0.1 declarations require a
+ * ComposeDslScreen function reference, so a 2.x project passes helloScreenModule.default.
+ * The screen import makes the compiled main.js require the screen: opm's TypeScript mode
+ * collects files by following the require chain from manifest.main. A 1.x project keeps
+ * that require with the side-effect import "./ui/hello.ui.js"; a 2.x project also imports
+ * the module namespace and uses helloScreenModule.default as its screen.
  */
 
-import type { ToolPkg as ToolPkgTypes } from "../types/v100+/toolpkg";
+import type { ToolPkg as ToolPkgTypes } from "../types/{{TYPE_SDK}}/toolpkg";
 import "./ui/hello.ui.js";
+import * as helloScreenModule from "./ui/hello.ui.js";
 
 /**
  * 包 ID、页面路由与 XML 标签名。修改 manifest.json 的 toolpkg_id 时 TOOLPKG_ID 要同步改。
@@ -109,7 +111,7 @@ export function registerToolPkg(): boolean {
     id: "hello_home",
     route: HELLO_ROUTE,
     runtime: "compose_dsl",
-    screen: "dist/ui/hello.ui.js",
+    screen: {{SCREEN_REF}},
     params: {},
     title: { zh: "Hello 示例", en: "Hello Example" }
   });

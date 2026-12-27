@@ -2,7 +2,7 @@
 
 [English](../README.md) | 简体中文
 
-一个可以直接构建、安装的 Operit 插件最小示例。源码是 `src/` 下的 TypeScript，由 `tsc` 编译到 `dist/`，再由 [opm](#构建) 打成 `.toolpkg`。它用 `api_version: "1.0.0"` 写成，目标是在 Operit 1 和 Operit 2 上都能加载（Operit 2 对 1.0.0 的兼容并不完整，本示例只用两边都有的注册能力）。
+一个可以直接构建、安装的 Operit 插件最小示例。源码是 `src/` 下的 TypeScript，由 `tsc` 编译到 `dist/`，再由 [opm](#构建) 打成 `.toolpkg`。`opm init` 会在清单里写入 `api_version: "{{API_VERSION}}"`，并把匹配的内置声明树复制到 `types/{{TYPE_SDK}}/`。示例只使用 ToolPkg API 1.0.0 已有的注册能力，同一份源码面向每个内置 SDK 都能通过类型检查。
 
 ## 它演示了什么
 
@@ -27,10 +27,10 @@
 ## 文件
 
 ```text
-manifest.json        清单（schema_version 1，api_version 1.0.0，main 为 dist/main.js）
+manifest.json        清单（schema_version 1，api_version {{API_VERSION}}，main 为 dist/main.js）
 src/main.ts          main 脚本源码：注册 UI 路由、两个导航入口、两个 hook
 src/ui/hello.ui.ts   compose_dsl 页面源码（export default Screen）
-types/v100+/         vendored 的 Operit 1 ToolPkg API 1.0.x 手写 TypeScript 类型声明
+types/{{TYPE_SDK}}/         与 api_version 对应的内置 ToolPkg TypeScript 类型声明（由 opm init 复制）
 tsconfig.json        tsc 配置：src -> dist，ES2020，CommonJS（node16 解析），strict
 dist/                tsc 输出，构建生成，被 git 忽略
 opmbuild/operit-plugin-example.toolpkg   构建产物，由 npm run build 生成
@@ -53,7 +53,7 @@ npm run verify      # opm verify，只做检查，不写文件
 `opm build` 在本工程里做的事：
 
 1. 读 `manifest.json`，看到 `tsconfig.json`，于是按 TypeScript 模式构建：运行 `tsc -p tsconfig.json`，把 `src/` 编译到 `dist/`。`typescript` 写在 devDependencies 里；opm 自己也带一份，只在工程里没有 typescript 时才用它。
-2. 从 `manifest.main`（`dist/main.js`）出发沿 `require` 链收集文件。TypeScript 模式下这是唯一的种子来源，所以 `src/main.ts` 里有一行副作用 import `import "./ui/hello.ui.js"`，编译出的 `dist/main.js` 会 require `dist/ui/hello.ui.js`，页面才会进包。`registerUiRoute` 的 `screen` 填归档内路径 `"dist/ui/hello.ui.js"`。
+2. 从 `manifest.main`（`dist/main.js`）出发沿 `require` 链收集文件。TypeScript 模式下这是唯一的种子来源，所以 `src/main.ts` 要 import 页面模块：1.x 工程用副作用 import `import "./ui/hello.ui.js"` 保留 require，2.x 工程用 `import * as helloScreenModule from "./ui/hello.ui.js"` 取 screen 函数。编译出的 `dist/main.js` 会 require `dist/ui/hello.ui.js`，页面才会进包。1.x 工程的 `registerUiRoute` 填 `screen: "dist/ui/hello.ui.js"`（Operit 1 的 1.x 声明接受归档内路径字符串）；2.x 工程填 `screen: helloScreenModule.default`（2.0.0/2.0.1 声明要求 `ComposeDslScreen` 函数）。
 3. 按需改写裸模块名，只在引用了 `process` / `Buffer` 时注入 Node 垫片（本示例都没引用），然后写 zip。归档里有 `manifest.json`、`dist/main.js` 和 `dist/ui/hello.ui.js`。构建还需要 devDependencies 里的 `@serveryyswys/node.operit`（提供 BUILTINS.json）。
 
 ## 安装与验证
@@ -77,11 +77,11 @@ npm run verify      # opm verify，只做检查，不写文件
 - 1.0.0 的 `registerUiRoute` 必须显式给 `route`（Operit 1 会校验，缺失会报 `route is required`）。
 - `registerNavigationEntry` 的 `route` 必须能对上一条已注册的 `registerUiRoute`，`surface` 只有 `toolbox` 和 `main_sidebar_plugins` 两种（1.0.0）。
 - 传给注册函数的 handler 必须是模块导出。TypeScript 里 `export function onApplicationCreate` / `export function onXmlRender` 会编译成 `exports.onApplicationCreate` / `exports.onXmlRender`，传给注册函数的就是导出的函数引用。内联箭头函数会被拒绝（`requires an exported ToolPkg function reference`）。
-- `screen` 传的是归档内路径字符串 `"dist/ui/hello.ui.js"`；编译后的页面文件用 `exports.default = Screen` 导出（TypeScript：`export default function Screen`）。screen 的序列化约束**只在 Operit 1 上存在**：Operit 1 传函数引用会被拒绝；Operit 2 没有这个约束，函数引用和路径字符串都接受。示例传路径字符串，两边通用。
+- `screen` 的值按所选 API 版本生成。1.x 工程传归档内路径字符串 `"dist/ui/hello.ui.js"`：Operit 1 的 1.x 声明只接受路径字符串，运行时传函数引用会被拒绝。2.0.0/2.0.1 工程传 `helloScreenModule.default`：v200/v201 声明要求 `ComposeDslScreen` 函数引用。编译后的页面文件用 `exports.default = Screen` 导出（TypeScript：`export default function Screen`），两种形式指向同一个函数。
 - `getLang()` 返回当前语言代码（如 `zh`、`zh-CN`、`en`），页面文字据此切换中文/英文。
 - 换自己的包：改 `manifest.json` 的 `toolpkg_id`，同时改 `src/main.ts` 里的 `TOOLPKG_ID`（它拼出 `HELLO_ROUTE`）。
 - 只使用 1.0.0 已有的注册 API；带 `@since 1.0.1` 的 API（如 `registerChatRuntimeHook`）没有用，因为 Operit 1 的 1.0.0 没有它们。
-- `types/v100+/` 是 Operit 1 上游 `AAswordman/Operit` 的 `examples/types` 在 commit `5311d673a40ab013bec183b727b4ce69e79427b3`（2026-12-27 同步）的逐字节快照。Operit 1 的 1.0.0 与 1.0.1 共用这一份手写声明树（新增 API 用 `@since` 标注），所以目录叫 `v100+`；它不是 Operit 2 的 `plugins/types/v100` 兼容声明。`types/v100+/source.json` 记录了 commit 与 25 个文件的 SHA-256，`types/v100+/LICENSE` 是同一 commit 的仓库许可（`LicenseRef-MITNC-1.0`）。源码用 `import type` 引用类型，`tsc` 会把它擦除，所以类型声明不会进入构建出的工具包。
+- `types/{{TYPE_SDK}}/` 是 `opm init` 按本工程 `api_version` 复制进来的内置声明树。`opm` 内置三套 SDK：`v100+`（Operit 1 的单一合并手写声明，覆盖 1.0.0、1.0.1、1.1.0、1.2.0，后续新增的 API 用 `@since` 标注）、`v200`（Operit 2 ToolPkg API 2.0.0）和 `v201`（2.0.1）。`v100+` 是 Operit 1 上游 `AAswordman/Operit` 的 `examples/types` 在 commit `5311d673a40ab013bec183b727b4ce69e79427b3`（2026-12-27 同步）的逐字节快照，不是 Operit 2 的 `plugins/types/v100` 兼容声明。`source.json` 记录了 commit 与 25 个文件的 SHA-256，`LICENSE` 是同一 commit 的仓库许可（`LicenseRef-MITNC-1.0`）。源码用 `import type` 引用类型，`tsc` 会把它擦除，所以类型声明不会进入构建出的工具包。
 - `tsconfig.json` 使用 `module: "node16"` 和 `moduleResolution: "node16"`：TypeScript 7 移除了旧的 `node`/`node10` 解析。工程没有 `"type": "module"`，所以输出是 CommonJS，正是 Operit 模块加载器需要的格式。
 
 ## 注释约定

@@ -17,6 +17,7 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { NODE_OPERIT_PACKAGE } from './contract';
 import { installDependencies } from './dependencies';
 import { buildCopyrightHeader, fillLicenseText } from './license';
+import { findTypeSdk, SUPPORTED_API_VERSIONS, typeSdkRoot } from './type-sdk';
 
 export const OPM_PACKAGE = '@serveryyswys/opm';
 export const INIT_TEMPLATE = 'hello';
@@ -32,7 +33,7 @@ export interface InitValues {
     author: string;
     /** 可选 SPDX 许可证标识；非空时 author 必填，写 package.json.license 并在 src/main.ts 加版权头 */
     license: string;
-    /** manifest.api_version；任意语义化版本，默认 1.0.0 */
+    /** manifest.api_version；必须是内置 types SDK 覆盖的版本（1.0.0/1.0.1/1.1.0/1.2.0/2.0.0/2.0.1），默认 1.0.0 */
     apiVersion: string;
     /** 可选 logo 文件路径；init 会复制进工程并登记 resources[]，manifest.logo 写生成的 resource key */
     logo: string;
@@ -129,6 +130,9 @@ export function validateVersion(value: string): string | null {
 
 export function validateApiVersion(value: string): string | null {
     if (!SEMVER.test(value)) return 'api version must be a semantic version such as 1.0.0';
+    if (findTypeSdk(value) === undefined) {
+        return 'no built-in types SDK for ToolPkg API version ' + value + ' (supported: ' + SUPPORTED_API_VERSIONS.join(', ') + ')';
+    }
     return null;
 }
 
@@ -390,6 +394,13 @@ function replaceTemplateWords(text: string, values: InitValues, forSource: boole
     return work;
 }
 
+/** README、tsconfig 与 TS 源码里的类型 SDK / screen 占位符；init 按 api_version 填入对应值。 */
+function applyTypeSdkTokens(text: string, apiVersion: string, directory: string, screenReference: string): string {
+    return text.split('{{API_VERSION}}').join(apiVersion)
+        .split('{{TYPE_SDK}}').join(directory)
+        .split('{{SCREEN_REF}}').join(screenReference);
+}
+
 function buildTemplateManifest(templateText: string, values: InitValues, logoKey: string | undefined): string {
     const manifest = JSON.parse(templateText) as Record<string, unknown>;
     manifest.toolpkg_id = values.toolpkgId;
@@ -433,6 +444,10 @@ function renderTemplate(values: InitValues, projectDir: string, logoKey: string 
     if (!existsSync(root)) {
         throw new Error('built-in template not found: ' + root);
     }
+    const sdk = findTypeSdk(values.apiVersion);
+    if (sdk === undefined) {
+        throw new Error('no built-in types SDK for ToolPkg API version ' + values.apiVersion);
+    }
     const rels: string[] = [];
     listFiles(root, '', rels);
     const rendered: TemplateFile[] = [];
@@ -452,8 +467,20 @@ function renderTemplate(values: InitValues, projectDir: string, logoKey: string 
             continue;
         }
         let content = replaceTemplateWords(text, values, /\.ts$/.test(rel));
+        // Operit 1 的 1.x 声明只接受归档路径字符串；Operit 2 的 2.x 声明要求 ComposeDslScreen 函数引用。
+        const screenReference = sdk.directory === 'v100+' ? '"dist/ui/hello.ui.js"' : 'helloScreenModule.default';
+        content = applyTypeSdkTokens(content, values.apiVersion, sdk.directory, screenReference);
         if (rel === 'src/main.ts' && copyrightHeader !== '') content = copyrightHeader + content;
         rendered.push({ rel: rel, content: content });
+    }
+    const sdkRoot = join(typeSdkRoot(), sdk.directory);
+    if (!existsSync(sdkRoot)) {
+        throw new Error('built-in types SDK not found: ' + sdkRoot);
+    }
+    const sdkRels: string[] = [];
+    listFiles(sdkRoot, '', sdkRels);
+    for (const rel of sdkRels) {
+        rendered.push({ rel: 'types/' + sdk.directory + '/' + rel, content: readFileSync(join(sdkRoot, rel)) });
     }
     if (values.license.trim() !== '' && licenseText !== undefined) {
         const filled = fillLicenseText(licenseText, { year: copyrightYear, author: values.author, program: values.packageName });
@@ -690,6 +717,8 @@ export function initProject(options: InitOptions): InitResult {
     if (packageHandled) notes.push('package.json already existed; only missing scripts and dependencies were added (use --overwrite to replace it)');
 
     notes.push('scaffolded from the built-in template "' + INIT_TEMPLATE + '"');
+    const sdk = findTypeSdk(values.apiVersion);
+    if (sdk !== undefined) notes.push('types SDK: ' + sdk.directory + ' (ToolPkg API ' + values.apiVersion + ')');
     notes.push('package name: ' + values.packageName + '; toolpkg id: ' + values.toolpkgId + '; display name: ' + values.displayName);
     if (logoKey !== undefined) notes.push('logo: ' + logoKey + ' -> ' + values.logo);
     if (values.license.trim() !== '') {

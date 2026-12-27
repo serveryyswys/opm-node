@@ -46,7 +46,7 @@
  * lifecycle hook; strings follow getLang() and switch between Chinese and English.
  */
 
-import type { ComposeDslContext, ComposeNode } from "../../types/v100+/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../types/{{TYPE_SDK}}/compose-dsl";
 
 const STEP_INTERVAL_MS = 250;
 
@@ -54,7 +54,7 @@ const STEP_INTERVAL_MS = 250;
 const TEXT = {
   zh: {
     title: "Hello ToolPkg",
-    subtitle: "Operit ToolPkg API 1.0.0 示例。同一张页面，同时挂在主侧边栏和工具箱。",
+    subtitle: "Operit ToolPkg 示例。同一张页面，同时挂在主侧边栏和工具箱。",
     uiTitle: "UI 注册",
     uiBody: "页面由 registerUiRoute 注册为 compose_dsl 路由；两条 registerNavigationEntry 把它分别挂到主侧边栏（main_sidebar_plugins）和工具箱（toolbox）。",
     counter: "点击次数：",
@@ -78,7 +78,7 @@ const TEXT = {
   },
   en: {
     title: "Hello ToolPkg",
-    subtitle: "An Operit ToolPkg API 1.0.0 example. One screen, mounted in both the main sidebar and the toolbox.",
+    subtitle: "An Operit ToolPkg example. One screen, mounted in both the main sidebar and the toolbox.",
     uiTitle: "UI registration",
     uiBody: "The screen is registered as a compose_dsl route with registerUiRoute. Two registerNavigationEntry calls mount it in the main sidebar (main_sidebar_plugins) and in the toolbox (toolbox).",
     counter: "Clicks: ",
@@ -227,4 +227,3 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     ]
   );
 }
-

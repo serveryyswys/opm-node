@@ -30,7 +30,17 @@ opm init --verbose            # 打印模板与替换值等 notes
 ```
 
 `opm init` 从内置的 hello 示例模板生成一个可构建的 TypeScript ToolPkg 工程（`templates/hello`，随 npm 包一起发布）：
-写入 `manifest.json`、`src/main.ts`、`src/ui/hello.ui.ts`、`tsconfig.json`、`types/v100+` 类型（同步自 Operit 1 的 `examples/types`）、`README.md` 等。
+写入 `manifest.json`、`src/main.ts`、`src/ui/hello.ui.ts`、`tsconfig.json`、`types/<sdk>` 类型声明、`README.md` 等。
+
+类型声明按 `api_version` 从包根 `types/` 复制，不随模板复制：
+
+| `api_version` | 类型目录 | 说明 |
+| --- | --- | --- |
+| `1.0.0`、`1.0.1`、`1.1.0`、`1.2.0` | `v100+` | Operit 1 的单一合并手写声明（上游 `examples/types`，新增 API 用 `@since` 标注） |
+| `2.0.0` | `v200` | Operit 2 的 ToolPkg API 2.0.0 声明快照 |
+| `2.0.1` | `v201` | Operit 2 的 ToolPkg API 2.0.1 声明快照 |
+
+这些目录只用于 `tsc` 类型检查，不是运行时依赖。`api_version` 必须命中上表，否则 init 报 `no built-in types SDK for ToolPkg API version ...`。`v100+` 不是 Operit 2 的 `plugins/types/v100` 兼容声明。
 复制时替换：`com.serveryyswys.hello_toolpkg` → toolpkg_id，`operit-plugin-example` → 包名，
 模板里的显示名 → 显示名。`manifest.json` / `package.json` 用 JSON 解析后改字段；TS 源码只对字符串字面量里的显示名转义。
 
@@ -49,7 +59,7 @@ init 可写的 manifest 字段（`schema_version` 固定为 1，`main` 固定为
 | `--license <spdx-id>` | 不写进 manifest | 可选 SPDX 标识；写进 `package.json.license`，下载 SPDX 许可证正文写入 `LICENSE`，并在 `src/main.ts` 顶部加 SPDX 版权头 |
 | `--description <text>` | `description` | 写入 `zh` / `en` / `default`，同时写进 `package.json`；留空则不写 |
 | `--version <semver>` | `version` | 同时写进 `package.json`；默认取模板的 0.1.0 |
-| `--api-version <semver>` | `api_version` | 任意语义化版本（如 `1.0.0`、`1.0.1`、`2.0.1`）；默认取模板的 1.0.0 |
+| `--api-version <semver>` | `api_version` | 必须是内置 types SDK 覆盖的版本：`1.0.0`、`1.0.1`、`1.1.0`、`1.2.0`、`2.0.0`、`2.0.1`；默认取模板的 1.0.0，并决定复制 `types/` 下哪个目录 |
 | `--logo <file>` | `logo` | 可选；接受 SVG/PNG/JPEG/WebP 文件路径；init 把文件登记进 `resources`（工程外的文件复制到 `assets/`），并把 `manifest.logo` 写成对应 resource key |
 | `--manifest-fields <file>` | 其余顶层字段 | JSON 对象文件，路径相对当前目录；交互模式下也可以直接编辑这段 JSON |
 

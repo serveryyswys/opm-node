@@ -48,7 +48,7 @@ const FIELDS: TuiField[] = [
     { key: 'license', label: 'License', hint: 'optional SPDX id, for example MIT; requires an author', validate: validateLicense },
     { key: 'description', label: 'Description', hint: 'shown in the package list; optional, single line', validate: validateDescription },
     { key: 'version', label: 'Version', hint: 'semantic version of this plugin, for example 0.1.0', validate: validateVersion },
-    { key: 'apiVersion', label: 'API version', hint: 'semantic version of the ToolPkg API, for example 1.0.0', validate: validateApiVersion },
+    { key: 'apiVersion', label: 'API version', hint: 'ToolPkg API version with a bundled types SDK: 1.0.0, 1.0.1, 1.1.0, 1.2.0, 2.0.0 or 2.0.1', validate: validateApiVersion },
     { key: 'logo', label: 'Logo file path', hint: 'optional; path to an SVG, PNG, JPEG or WebP file; registered in resources and referenced by manifest.logo', validate: validateLogo },
     { key: 'manifestExtras', label: 'Extra manifest fields', hint: 'JSON object for resources, subpackages, wasm_modules, workflow_templates, workspace_templates, requires, public_api; {} when unused', validate: function () { return null; } }
 ];

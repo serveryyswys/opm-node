@@ -406,6 +406,15 @@ async function run() {
         equal(lock.packages[''].name, 'demo-plugin', 'package-lock 根包 name 被替换');
         var readmeA = fs.readFileSync(path.join(initA, 'README.md'), 'utf8');
         ok(readmeA.indexOf('operit-plugin-example') < 0 && readmeA.indexOf('Hello Example Plugin') < 0, 'README 里的示例词被替换');
+        ok(fs.existsSync(path.join(initA, 'types', 'v100+', 'toolpkg.d.ts')), '默认 api_version 复制 v100+ 类型');
+        ok(!fs.existsSync(path.join(initA, 'types', 'v200')) && !fs.existsSync(path.join(initA, 'types', 'v201')), 'init 只复制所选 SDK');
+        var tsA = JSON.parse(fs.readFileSync(path.join(initA, 'tsconfig.json'), 'utf8'));
+        equal(tsA.include[1], 'types/v100+/**/*.d.ts', 'tsconfig 只包含所选 SDK 目录');
+        ok(mainText.indexOf('../types/v100+/toolpkg') >= 0, 'main.ts 从所选 SDK 导入类型');
+        ok(mainText.indexOf('{{TYPE_SDK}}') < 0 && readmeA.indexOf('{{API_VERSION}}') < 0, 'init 替换类型 SDK 与 API 版本占位符');
+        ok(mainText.indexOf('screen: "dist/ui/hello.ui.js"') >= 0, '1.x 工程的 screen 是归档内路径字符串');
+        ok(mainText.indexOf('import "./ui/hello.ui.js";') >= 0, '1.x 工程保留页面副作用 import');
+        ok(mainText.indexOf('{{SCREEN_REF}}') < 0, 'init 替换 screen 占位符');
     }
 
     var initB = path.join(TMP, 'init-no-author');
@@ -554,7 +563,7 @@ async function run() {
         equal(me.description.zh, 'A "described" plugin', 'init 写入 description.zh');
         equal(me.description.en, 'A "described" plugin', 'init 写入 description.en');
         equal(me.version, '1.2.3', 'init 写入 manifest version');
-        equal(me.api_version, '2.0.1', 'init 接受 1.0.0/1.0.1 之外的语义化 API 版本');
+        equal(me.api_version, '2.0.1', 'init 接受内置 SDK 的 2.0.1 API 版本');
         equal(me.logo, 'logo', 'init 把 logo 路径登记为 resource key');
         equal(me.resources[0].key, 'notes', 'init 保留 manifestExtras.resources');
         var logoRes = me.resources.find(function (r) { return r.key === 'logo'; });
@@ -577,6 +586,19 @@ async function run() {
         var mainE = fs.readFileSync(path.join(initE, 'src/main.ts'), 'utf8');
         ok(mainE.indexOf('// SPDX-FileCopyrightText: ' + yearE + ' Alice\n// SPDX-License-Identifier: MIT\n\n') === 0, 'src/main.ts 顶部加 SPDX 版权头');
         ok(mainE.indexOf('Hello') >= 0, '版权头后保留模板源码');
+        ok(fs.existsSync(path.join(initE, 'types', 'v201', 'toolpkg.d.ts')), 'api_version 2.0.1 复制 v201 类型');
+        ok(!fs.existsSync(path.join(initE, 'types', 'v100+')), 'api_version 2.0.1 不复制 v100+ 类型');
+        var tsE = JSON.parse(fs.readFileSync(path.join(initE, 'tsconfig.json'), 'utf8'));
+        equal(tsE.include[1], 'types/v201/**/*.d.ts', '2.0.1 工程的 tsconfig 指向 v201');
+        ok(mainE.indexOf('../types/v201/toolpkg') >= 0, '2.0.1 工程的 main.ts 从 v201 导入');
+        ok(fs.readFileSync(path.join(initE, 'src', 'ui', 'hello.ui.ts'), 'utf8').indexOf('../../types/v201/compose-dsl') >= 0, '2.0.1 工程的 UI 从 v201 导入');
+        ok(mainE.indexOf('import * as helloScreenModule from "./ui/hello.ui.js";') >= 0, '2.0.1 工程引入页面模块命名空间');
+        ok(mainE.indexOf('import "./ui/hello.ui.js";') >= 0, '2.0.1 工程保留页面副作用 import');
+        ok(mainE.indexOf('screen: helloScreenModule.default') >= 0, '2.0.1 工程的 screen 是 ComposeDslScreen 函数引用');
+        ok(mainE.indexOf('screen: "dist/ui/hello.ui.js"') < 0 && mainE.indexOf('{{SCREEN_REF}}') < 0, '2.0.1 工程不生成路径字符串 screen 或残留占位符');
+        var readmeE = fs.readFileSync(path.join(initE, 'README.md'), 'utf8');
+        ok(readmeE.indexOf('types/v201') >= 0 && readmeE.indexOf('api_version: "2.0.1"') >= 0, '2.0.1 工程的 README 写入对应 SDK 与版本');
+        ok(readmeE.indexOf('{{TYPE_SDK}}') < 0 && readmeE.indexOf('{{API_VERSION}}') < 0, 'README 占位符全部替换');
         var defaultsE = lib.defaultInitValues(initE);
         equal(defaultsE.license, 'MIT', 'defaultInitValues 读取已有 license');
         equal(defaultsE.logo, 'assets/fields-icon.svg', 'defaultInitValues 从 manifest.logo 反查 logo 路径');
@@ -601,6 +623,25 @@ async function run() {
     var baseValid = { packageName: 'demo', toolpkgId: 'com.demo.e', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: {} };
     ok(lib.validateInitValues(Object.assign({}, baseValid, { apiVersion: '2.0.1' })).length === 0, 'validateInitValues 接受任意语义化 api version');
     ok(lib.validateInitValues(Object.assign({}, baseValid, { apiVersion: 'v1' })).some(function (e) { return e.indexOf('api version must be') >= 0; }), '非法 api version 被拒绝');
+    ['1.0.0', '1.0.1', '1.1.0', '1.2.0', '2.0.0', '2.0.1'].forEach(function (v) {
+        ok(lib.validateInitValues(Object.assign({}, baseValid, { apiVersion: v })).length === 0, '内置 SDK 覆盖 api version ' + v);
+    });
+    equal(lib.findTypeSdk('1.0.0').directory, 'v100+', '1.0.0 选 v100+');
+    equal(lib.findTypeSdk('1.2.0').directory, 'v100+', '1.2.0 共用 v100+ 合并声明');
+    equal(lib.findTypeSdk('2.0.0').directory, 'v200', '2.0.0 选 v200');
+    equal(lib.findTypeSdk('2.0.1').directory, 'v201', '2.0.1 选 v201');
+    ok(lib.validateApiVersion('2.0.2').indexOf('no built-in types SDK') >= 0, '没有内置 SDK 的 api version 被拒绝并说明原因');
+    ok(!fs.existsSync(path.join(__dirname, '..', 'templates', 'hello', 'types')), '类型 SDK 不再放在模板目录');
+    ok(fs.existsSync(path.join(__dirname, '..', 'types', 'v100+', 'toolpkg.d.ts')) && fs.existsSync(path.join(__dirname, '..', 'types', 'v200', 'toolpkg.d.ts')) && fs.existsSync(path.join(__dirname, '..', 'types', 'v201', 'toolpkg.d.ts')), '包根 types/ 内置三套 SDK');
+    var initV200 = path.join(TMP, 'init-api-200');
+    var resV200 = lib.initProject({ projectDir: initV200, install: false, packageName: 'api-200', toolpkgId: 'com.demo.api200', displayName: 'API 200', apiVersion: '2.0.0' });
+    ok(resV200.ok, 'init 支持 api_version 2.0.0', JSON.stringify(resV200.errors));
+    if (resV200.ok) {
+        ok(fs.existsSync(path.join(initV200, 'types', 'v200', 'toolpkg.d.ts')), 'api_version 2.0.0 复制 v200 类型');
+        ok(!fs.existsSync(path.join(initV200, 'types', 'v201')) && !fs.existsSync(path.join(initV200, 'types', 'v100+')), '2.0.0 工程只带 v200');
+        equal(JSON.parse(fs.readFileSync(path.join(initV200, 'tsconfig.json'), 'utf8')).include[1], 'types/v200/**/*.d.ts', '2.0.0 工程的 tsconfig 指向 v200');
+        ok(fs.readFileSync(path.join(initV200, 'src', 'main.ts'), 'utf8').indexOf('screen: helloScreenModule.default') >= 0, '2.0.0 工程的 screen 是 ComposeDslScreen 函数引用');
+    }
     var licenseNoAuthor = lib.validateInitValues(Object.assign({}, baseValid, { license: 'MIT' }));
     ok(licenseNoAuthor.some(function (e) { return e === 'author is required when a license is set'; }), '写 license 时 author 必填');
     ok(lib.validateInitValues(Object.assign({}, baseValid, { license: 'MIT', author: 'Alice' })).length === 0, '有 author 的 license 通过校验');
@@ -632,6 +673,8 @@ async function run() {
         var cliFieldsPkg = JSON.parse(fs.readFileSync(path.join(cliInit3, 'package.json'), 'utf8'));
         equal(cliFieldsPkg.version, '2.0.0', 'CLI init 同步 package.json version');
         equal(cliFieldsPkg.description, 'CLI description', 'CLI init 同步 package.json description');
+        ok(fs.existsSync(path.join(cliInit3, 'types', 'v201', 'toolpkg.d.ts')), 'CLI --api-version 2.0.1 复制 v201 类型');
+        equal(JSON.parse(fs.readFileSync(path.join(cliInit3, 'tsconfig.json'), 'utf8')).include[1], 'types/v201/**/*.d.ts', 'CLI 生成的 tsconfig 指向 v201');
     }
     var cliLicenseNoAuthor = path.join(TMP, 'init-cli-license-no-author');
     var cliLicenseRun = childProcess.spawnSync(process.execPath, [cliPath, 'init', cliLicenseNoAuthor, '--no-input', '--no-install', '--name', 'license-no-author', '--license', 'MIT'], { encoding: 'utf8' });
