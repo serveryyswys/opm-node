@@ -19,7 +19,7 @@ npm i -D @serveryyswys/opm @serveryyswys/node.operit
 ```bash
 opm init                      # 在当前目录交互式提问（终端里）
 opm init ./my-plugin          # 指定目录
-opm init --tui                # 全屏 TUI 表单：方向键/Tab 切换，Enter 提交，Esc 取消
+opm init --tui                # 全屏 TUI 表单：方向键/Tab 切换，长输入横向滚动，Enter 提交，Esc 取消
 opm init --no-input           # 不提问，用默认值（--yes 等价）
 opm init --no-install         # 只写文件，不跑 npm install
 opm init --name my-plugin --id com.example.my_plugin --display-name "My Plugin" --author "Alice"
@@ -187,7 +187,8 @@ opm unpublish [目录] --yes     # 下架；不加 --yes 时在终端确认
 ```
 
 - `publish` 读取 manifest 的 `version`，在 `opmbuild/<toolpkg_id>.<version>.toolpkg` 找构建产物；没构建会提示先 `opm build`。交互表单填写 title、description、detail、category、allowPublicUpdates、changelog、minAppVer、maxAppVer；这些字段也能用命令行参数（`--title`、`--description`、`--detail`、`--category`、`--allow-public-updates true|false`、`--changelog`、`--min-app-ver`、`--max-app-ver`）给出。`--no-input` 用默认值/已给参数，适合 CI。
-- TUI 中 `description` 与 `detail` 是多行字段：按 `Ctrl+E` 把当前文本交给外部编辑器，按 vim → nano → notepad 的顺序查找 PATH 中第一个可用的编辑器。三者都没有时留在 TUI 内联编辑，输入按转义解析：`\n` 换行、`\t` 制表符、`\r` 回车、`\\` 反斜杠、`\"`、`\'`、`\uXXXX`；非法或不完整的转义会报错并要求修正。行式交互（非 `--tui`）的多行字段同样显示和解码这些转义。
+- TUI 中 `description` 与 `detail` 是多行字段：按 `Ctrl+E` 用设备上的外部编辑器编辑当前文本。编辑器按 vim → nano → notepad 的顺序从 PATH 查找所有可用项；只有一个时直接打开，有多个时先弹出选择器（上/下或 Tab 选择，Enter 打开，Esc 只关闭选择器），选中后该编辑器的名字显示在提示里，后续 Ctrl+E 直接使用它。一个都没有时留在 TUI 内联编辑，输入按转义解析：`\n` 换行、`\t` 制表符、`\r` 回车、`\\` 反斜杠、`\"`、`\'`、`\uXXXX`；非法或不完整的转义会报错并要求修正。行式交互（非 `--tui`）的多行字段同样显示和解码这些转义。TUI 的输入行按终端宽度只显示光标附近的一个窗口，超长文本不折行，左右/Home/End 移动光标时横向滚动（两端的 `‹` / `›` 表示还有隐藏内容）；`init --tui` 的长 JSON 输入同样如此。
+- 项目根有 `description.md` 时，它的内容（去掉首尾空白）作为市场简介 `description`；有 `publish.md` 时作为详细介绍 `detail`。这两个文件优先于 manifest 与 `.opm/state.json` 中上次发行版/草稿的默认值，但命令行参数（`--description`、`--detail`）仍然优先。`publish` 与 `editpackage` 都遵循这个顺序。
 - 在线发布会把包上传成 GitHub `OperitForge` 仓库的 Release 资产（tag `package-<归一化 id>-v<version>`，资产 `<归一化 id>-v<version>.toolpkg`），再向 Operit 市场登记新条目或提交新版本；同一版本重建会替换 Release 里同名资产并提交一次新版本记录。成功后清掉本地草稿并记录 `lastPublished`。
 - `.opm/state.json` 保存上次发行版（`lastPublished`）和本地草稿（`draft`）。`--local` 只写草稿；下一次 `publish` / `editpackage` 的交互表单或 TUI 会把上次发行版/草稿作为默认值展示，仍需走交互确认。`--local` 不能和 `--no-input` 一起用。
 - `editpackage` 只改 title、description、detail、categoryId、allowPublicUpdates；`version`、`toolpkg_id`、`api_version`、产物等不可在这里改，要发新版本请改 manifest 版本后重新 `opm build && opm publish`。
@@ -206,7 +207,7 @@ opm search <关键词> [--limit <数量>]   # 搜索标题、描述、详情、�
 
 - `install` 不需要登录。包名可以写市场标题（例如 `服务卡片`）、`toolpkg_id`（`com.operit.servicecard`）、项目簇 id（`com-operit-servicecard`）或市场条目 id；点写法与连字符写法等价。带 `@作者/包名` 时只在市场作者名下匹配；不带作者时若只有一个包匹配（标题或任一 id）就安装，多个匹配会列出候选并拒绝，要求改用 `@作者/包名`。`opm search` 同样按标题、描述、详情介绍、包 id 与作者搜索，多个词需全部命中；默认显示全部，可用 `--limit` 限制条数。
 - 解析到条目后，从该条目的版本里选满足宿主 ToolPkg API 版本的最高版本（`宿主版本 >= 版本要求的 api_version`，按 semver 比较）。宿主版本用 `--host-api-version` 或 `OPERIT_API_VERSION` 指定；都没给时用内置 SDK 支持的最新版本 `2.0.1`。无兼容版本时跳过并说明。
-- 下载后先校验资产的 SHA-256，再解包到 `node_modules/@<作者>/<toolpkg_id>`。作者优先取归档 `manifest.author` 的第一个非空值，没有才用市场作者；`toolpkg_id` 取归档 manifest。包名/作用域只做 npm 合法化（小写，非法字符换成 `-`）。会跳过归档里的 `package.json`，重新生成带 `main`、`version` 和 `operit` 元数据的 `package.json` 供工程依赖使用。
+- 下载后先校验资产的 SHA-256，再解包到 `node_modules/@<作者>/<toolpkg_id>`。作者优先取归档 `manifest.author` 的第一个非空值，没有才用市场作者；`toolpkg_id` 取归档 manifest。包名/作用域只做 npm 合法化（小写，非法字符换成 `-`）。会跳过归档里的 `package.json`，重新生成带 `main`、`version` 和 `operit` 元数据的 `package.json` 供工程依赖使用。生成的 `package.json` 的 `main` 固定为 `index.js`；安装时还会在包根写一个 `index.js`，它读取 `manifest.json` 的 `main` 并转导出该入口（`operit.manifestMain` 记录原入口），所以外部可以 `require('@作者/toolpkg_id')` 裸名引用，更新包后也会跟随新的 `manifest.main`。
 - 已安装清单写在工程根的 `operit-package.json`（`schemaVersion: 1`、`packages`），不写 `package-lock.json`。`opm i` 每次都会重新向市场比较版本，只有云端更高才重新下载；同一版本或本地更新则显示已是最新。解包后还会用归档里的 `api_version` 再校验一次兼容性。
 - `uninstall` 删除 `node_modules/<安装名>` 和 `operit-package.json` 里的记录。这里的安装名是 `@<manifest 作者>/<toolpkg_id>`，不一定等于市场作者名。
 - 项目的 `.opm/` 目录保存发布状态，模板生成的 `.gitignore` 已包含它；`operit-package.json` 是工程依赖清单，应随工程保留。

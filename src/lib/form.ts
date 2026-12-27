@@ -3,8 +3,9 @@ import readline from 'node:readline/promises';
 import { emitKeypressEvents } from 'node:readline';
 import type { Key } from 'node:readline';
 import { t } from './locale';
-import { detectExternalEditor, editTextInExternalEditor } from './editor';
+import { detectExternalEditors, editTextInExternalEditor } from './editor';
 import type { EditorResult, ExternalEditor } from './editor';
+import { displayWidth, nextCodePointIndex, previousCodePointIndex, truncateDisplay, windowAroundCursor } from './tui-line';
 
 export interface FormField {
     key: string;
@@ -16,7 +17,10 @@ export interface FormField {
 }
 
 export interface FormEditorHooks {
+    /** 只返回一个编辑器时直接打开；测试或宿主想指定候选列表时用 list。 */
     detect?: () => ExternalEditor | null;
+    /** 返回所有可用编辑器，TUI 会弹出选择器。 */
+    list?: () => ExternalEditor[];
     edit?: (editor: ExternalEditor, initialText: string) => EditorResult;
 }
 
@@ -110,10 +114,18 @@ export async function runFormTui(title: string, fields: FormField[], initial: Re
     if (!input.isTTY || !output.isTTY) throw new Error(t('form.noTty'));
     if (fields.length === 0) return {};
     const hasMultiline = fields.some(field => field.multiline === true);
-    let externalEditor: ExternalEditor | null = null;
+    let availableEditors: ExternalEditor[] = [];
     if (hasMultiline) {
-        try { externalEditor = (editorHooks.detect || detectExternalEditor)(); } catch { externalEditor = null; }
+        try {
+            if (editorHooks.list !== undefined) availableEditors = editorHooks.list();
+            else if (editorHooks.detect !== undefined) {
+                const only = editorHooks.detect();
+                availableEditors = only === null ? [] : [only];
+            } else availableEditors = detectExternalEditors();
+        } catch { availableEditors = []; }
     }
+    let externalEditor: ExternalEditor | null = availableEditors.length === 1 ? availableEditors[0] : null;
+    let editorPickerIndex: number | null = null;
     const editWith = editorHooks.edit || editTextInExternalEditor;
     const texts: Record<string, string> = {};
     const cursors: Record<string, number> = {};
@@ -142,6 +154,7 @@ export async function runFormTui(title: string, fields: FormField[], initial: Re
         }
         function finish(result: Record<string, string> | null): void { cleanup(); resolve(result); }
         function render(): void {
+            const columns = typeof output.columns === 'number' && output.columns > 0 ? output.columns : 80;
             const lines: string[] = [];
             lines.push(BOLD + title + RESET);
             lines.push('');
@@ -149,18 +162,39 @@ export async function runFormTui(title: string, fields: FormField[], initial: Re
                 const value = texts[field.key];
                 const editing = index === active;
                 const cursor = Math.max(0, Math.min(cursors[field.key], value.length));
-                const shown = editing ? value.slice(0, cursor) + INVERSE + ' ' + RESET + value.slice(cursor) : value;
+                const prefixWidth = displayWidth((editing ? '> ' : '  ') + field.label + ': ');
+                let shown: string;
+                if (editing) {
+                    const view = windowAroundCursor(value, cursor, Math.max(1, columns - prefixWidth - 2));
+                    const left = view.hasLeft ? '‹' : ' ';
+                    const right = view.hasRight ? '›' : ' ';
+                    shown = DIM + left + RESET + value.slice(view.start, cursor) + INVERSE + ' ' + RESET + value.slice(cursor, view.end) + DIM + right + RESET;
+                } else {
+                    shown = truncateDisplay(value, Math.max(1, columns - prefixWidth));
+                }
                 const marker = editing ? CYAN + '>' + RESET : ' ';
                 lines.push(marker + ' ' + (editing ? BOLD : '') + field.label + RESET + ': ' + shown);
                 if (editing) {
                     const hints: string[] = [];
                     if (field.hint) hints.push(field.hint);
                     if (field.multiline === true) {
-                        hints.push(externalEditor !== null ? t('form.editor.hint', { editor: externalEditor.name }) : t('form.editor.none'));
+                        if (availableEditors.length === 0) hints.push(t('form.editor.none'));
+                        else if (externalEditor !== null) hints.push(t('form.editor.hint', { editor: externalEditor.name }));
+                        else hints.push(t('form.editor.chooseHint', { editors: availableEditors.map(editor => editor.name).join(', ') }));
                     }
                     if (hints.length > 0) lines.push('    ' + DIM + hints.join(' · ') + RESET);
                 }
             });
+            if (editorPickerIndex !== null) {
+                lines.push('');
+                lines.push(BOLD + t('form.editor.pick') + RESET);
+                availableEditors.forEach(function (editor, index) {
+                    const selected = index === editorPickerIndex;
+                    const text = (selected ? '> ' : '  ') + editor.name + '  ' + editor.path;
+                    lines.push((selected ? CYAN : DIM) + truncateDisplay(text, Math.max(1, columns)) + RESET);
+                });
+                lines.push(DIM + t('form.editor.pickHint') + RESET);
+            }
             lines.push('');
             if (error !== '') { lines.push(RED + t('form.errorLine', { message: error }) + RESET); lines.push(''); }
             lines.push(DIM + t('form.footer') + RESET);
@@ -180,22 +214,43 @@ export async function runFormTui(title: string, fields: FormField[], initial: Re
             input.on('keypress', onKeypress);
             output.on('resize', render);
         }
+        function openExternalEditor(editor: ExternalEditor): void {
+            externalEditor = editor;
+            const field = fields[active];
+            const encoded = texts[field.key];
+            const decoded = decodeInlineText(encoded);
+            const initialText = decoded.ok ? decoded.value : encoded;
+            suspendForEditor();
+            const edited = editWith(editor, initialText);
+            resumeAfterEditor();
+            if (!edited.ok) error = t('form.editor.failed', { message: edited.error || '' });
+            else { texts[field.key] = encodeInlineText(edited.text); cursors[field.key] = texts[field.key].length; error = ''; }
+            render();
+        }
         function onKeypress(str: string | undefined, key: Key): void {
             if (key.ctrl && key.name === 'c') { finish(null); return; }
+            if (editorPickerIndex !== null) {
+                if (key.name === 'escape') { editorPickerIndex = null; error = ''; render(); return; }
+                if (key.name === 'up' || key.name === 'tab') { editorPickerIndex = (editorPickerIndex + availableEditors.length - 1) % availableEditors.length; render(); return; }
+                if (key.name === 'down') { editorPickerIndex = (editorPickerIndex + 1) % availableEditors.length; render(); return; }
+                if (key.name === 'return' || key.name === 'enter') {
+                    const chosen = availableEditors[editorPickerIndex];
+                    editorPickerIndex = null;
+                    openExternalEditor(chosen);
+                }
+                return;
+            }
             if (key.name === 'escape') { finish(null); return; }
             if (key.name === 'tab') { active = key.shift ? (active + fields.length - 1) % fields.length : (active + 1) % fields.length; error = ''; render(); return; }
             if (key.name === 'up' || key.name === 'down') { active = key.name === 'up' ? (active + fields.length - 1) % fields.length : (active + 1) % fields.length; error = ''; render(); return; }
             const field = fields[active];
             if (key.ctrl && key.name === 'e' && field.multiline === true) {
-                if (externalEditor === null) { error = t('form.editor.none'); render(); return; }
-                const encoded = texts[field.key];
-                const decoded = decodeInlineText(encoded);
-                const initialText = decoded.ok ? decoded.value : encoded;
-                suspendForEditor();
-                const edited = editWith(externalEditor, initialText);
-                resumeAfterEditor();
-                if (!edited.ok) error = t('form.editor.failed', { message: edited.error || '' });
-                else { texts[field.key] = encodeInlineText(edited.text); cursors[field.key] = texts[field.key].length; error = ''; }
+                if (availableEditors.length === 0) { error = t('form.editor.none'); render(); return; }
+                if (availableEditors.length === 1) { openExternalEditor(availableEditors[0]); return; }
+                const selectedEditor = externalEditor;
+                const current = selectedEditor === null ? 0 : availableEditors.findIndex(editor => editor.name === selectedEditor.name);
+                editorPickerIndex = current < 0 ? 0 : current;
+                error = '';
                 render();
                 return;
             }
@@ -221,12 +276,12 @@ export async function runFormTui(title: string, fields: FormField[], initial: Re
             }
             let value = texts[field.key];
             let cursor = cursors[field.key];
-            if (key.name === 'left') cursor = Math.max(0, cursor - 1);
-            else if (key.name === 'right') cursor = Math.min(value.length, cursor + 1);
+            if (key.name === 'left') cursor = previousCodePointIndex(value, cursor);
+            else if (key.name === 'right') cursor = nextCodePointIndex(value, cursor);
             else if (key.name === 'home' || (key.ctrl && key.name === 'a')) cursor = 0;
             else if (key.name === 'end' || (key.ctrl && key.name === 'e')) cursor = value.length;
-            else if (key.name === 'backspace') { if (cursor > 0) { value = value.slice(0, cursor - 1) + value.slice(cursor); cursor -= 1; error = ''; } }
-            else if (key.name === 'delete') { if (cursor < value.length) { value = value.slice(0, cursor) + value.slice(cursor + 1); error = ''; } }
+            else if (key.name === 'backspace') { if (cursor > 0) { const start = previousCodePointIndex(value, cursor); value = value.slice(0, start) + value.slice(cursor); cursor = start; error = ''; } }
+            else if (key.name === 'delete') { if (cursor < value.length) { const end = nextCodePointIndex(value, cursor); value = value.slice(0, cursor) + value.slice(end); error = ''; } }
             else if (str !== undefined && !key.ctrl && !key.meta) {
                 const printable = str.replace(/[\x00-\x1f\x7f]/g, '');
                 if (printable !== '') { value = value.slice(0, cursor) + printable + value.slice(cursor); cursor += printable.length; error = ''; }

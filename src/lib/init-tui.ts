@@ -10,6 +10,7 @@
 import { emitKeypressEvents } from 'node:readline';
 import type { Key } from 'node:readline';
 import type { InitValues } from './init';
+import { displayWidth, nextCodePointIndex, previousCodePointIndex, truncateDisplay, windowAroundCursor } from './tui-line';
 import {
     validatePackageName,
     validateToolpkgId,
@@ -130,6 +131,7 @@ export async function runInitTui(
         }
 
         function render(): void {
+            const columns = typeof output.columns === 'number' && output.columns > 0 ? output.columns : 80;
             const lines: string[] = [];
             lines.push(BOLD + 'opm init' + RESET + DIM + '  built-in hello template' + RESET);
             lines.push('');
@@ -139,9 +141,16 @@ export async function runInitTui(
                 const value = texts[field.key];
                 const editing = index === active;
                 const cursor = Math.max(0, Math.min(cursors[field.key], value.length));
-                const shown = editing
-                    ? value.slice(0, cursor) + INVERSE + ' ' + RESET + value.slice(cursor)
-                    : value;
+                const prefixWidth = displayWidth('  ' + field.label.padEnd(13) + ': ');
+                let shown: string;
+                if (editing) {
+                    const view = windowAroundCursor(value, cursor, Math.max(1, columns - prefixWidth - 2));
+                    const left = view.hasLeft ? '‹' : ' ';
+                    const right = view.hasRight ? '›' : ' ';
+                    shown = DIM + left + RESET + value.slice(view.start, cursor) + INVERSE + ' ' + RESET + value.slice(cursor, view.end) + DIM + right + RESET;
+                } else {
+                    shown = truncateDisplay(value, Math.max(1, columns - prefixWidth));
+                }
                 const marker = editing ? CYAN + '>' + RESET : ' ';
                 lines.push(marker + ' ' + (editing ? BOLD : '') + field.label.padEnd(13) + RESET + ': ' + shown);
                 if (editing) lines.push('    ' + DIM + field.hint + RESET);
@@ -204,14 +213,14 @@ export async function runInitTui(
             const field = FIELDS[active];
             let value = texts[field.key];
             let cursor = cursors[field.key];
-            if (key.name === 'left') { cursor = Math.max(0, cursor - 1); }
-            else if (key.name === 'right') { cursor = Math.min(value.length, cursor + 1); }
+            if (key.name === 'left') { cursor = previousCodePointIndex(value, cursor); }
+            else if (key.name === 'right') { cursor = nextCodePointIndex(value, cursor); }
             else if (key.name === 'home' || (key.ctrl && key.name === 'a')) { cursor = 0; }
             else if (key.name === 'end' || (key.ctrl && key.name === 'e')) { cursor = value.length; }
             else if (key.name === 'backspace') {
-                if (cursor > 0) { value = value.slice(0, cursor - 1) + value.slice(cursor); cursor -= 1; error = ''; }
+                if (cursor > 0) { const start = previousCodePointIndex(value, cursor); value = value.slice(0, start) + value.slice(cursor); cursor = start; error = ''; }
             } else if (key.name === 'delete') {
-                if (cursor < value.length) { value = value.slice(0, cursor) + value.slice(cursor + 1); error = ''; }
+                if (cursor < value.length) { const end = nextCodePointIndex(value, cursor); value = value.slice(0, cursor) + value.slice(end); error = ''; }
             } else if (str !== undefined && !key.ctrl && !key.meta) {
                 const printable = str.replace(/[\x00-\x1f\x7f]/g, '');
                 if (printable !== '') {

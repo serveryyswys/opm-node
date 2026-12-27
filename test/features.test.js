@@ -18,6 +18,7 @@ module.exports = async function (ctx) {
     var path = ctx.path;
     var http = ctx.http;
     var PassThrough = require('stream').PassThrough;
+    var createRequire = require('module').createRequire;
     var ESC = String.fromCharCode(27);
 
     function delay(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
@@ -228,8 +229,10 @@ module.exports = async function (ctx) {
             fs.writeFileSync(path.join(vimDir, 'nano.EXE'), '');
             var foundEditor = lib.detectExternalEditor({ platform: 'win32', pathEnv: editorDir, pathExt: '.EXE' });
             ok(foundEditor !== null && foundEditor.name === 'nano', 'detectExternalEditor 跳过不存在的 vim，选择 nano');
+            equal(lib.detectExternalEditors({ platform: 'win32', pathEnv: editorDir, pathExt: '.EXE' }).map(function (editor) { return editor.name; }).join(','), 'nano,notepad', 'detectExternalEditors 列出 PATH 中所有可用编辑器');
             var vimEditor = lib.detectExternalEditor({ platform: 'win32', pathEnv: vimDir, pathExt: '.CMD;.EXE' });
             ok(vimEditor !== null && vimEditor.name === 'vim', 'detectExternalEditor 优先选择 vim');
+            equal(lib.detectExternalEditors({ platform: 'win32', pathEnv: vimDir, pathExt: '.CMD;.EXE' }).map(function (editor) { return editor.name; }).join(','), 'vim,nano', 'detectExternalEditors 保留 vim → nano → notepad 顺序');
             equal(lib.detectExternalEditor({ platform: 'win32', pathEnv: emptyDir, pathExt: '.EXE' }), null, 'detectExternalEditor 无候选时返回 null');
 
             var editOkScript = path.join(TMP, 'fake-editor-ok.cmd');
@@ -280,6 +283,115 @@ module.exports = async function (ctx) {
         pairInline.input.write('\r');
         var inlineResult = await withTimeout(pendingInline, 3000);
         equal(inlineResult.detail, 'line1\nline2\tend', '无外部编辑器时内联 \\n、\\t 转义被解码');
+
+        // 27c2. 多个可用编辑器时 Ctrl+E 弹出选择器，由用户选择而不是总用第一个
+        var pairPick = makeTuiPair();
+        var pickCalls = [];
+        var pendingPick = lib.runFormTui('pick editor', multiFields, { detail: 'old' }, pairPick.input, pairPick.output, {
+            list: function () { return [{ name: 'vim', path: 'C:/fake/vim' }, { name: 'nano', path: 'C:/fake/nano' }]; },
+            edit: function (editor) { pickCalls.push(editor.name); return { ok: true, text: 'picked by ' + editor.name }; }
+        });
+        await delay(40);
+        ok(pairPick.text.indexOf('Ctrl+E: choose an editor (vim, nano)') >= 0, 'TUI 有多个编辑器时提示 Ctrl+E 可选择', pairPick.text.slice(-300));
+        pairPick.input.write('\x05');
+        await delay(40);
+        equal(pickCalls.length, 0, 'Ctrl+E 在多个编辑器时不直接调用第一个');
+        ok(pairPick.text.indexOf('Choose an editor') >= 0 && pairPick.text.indexOf('C:/fake/vim') >= 0 && pairPick.text.indexOf('C:/fake/nano') >= 0, 'Ctrl+E 打开编辑器选择器并列出候选', pairPick.text.slice(-500));
+        pairPick.input.write('\x1b[B');
+        await delay(40);
+        pairPick.input.write('\r');
+        await delay(60);
+        equal(pickCalls.length, 1, '在编辑器选择器按 Enter 调用选中的编辑器');
+        equal(pickCalls[0], 'nano', '下移后选择第二个编辑器 nano');
+        ok(pairPick.input.isRaw === true, '编辑器选择器关闭后恢复 raw mode');
+        pairPick.input.write('\r');
+        var pickResult = await withTimeout(pendingPick, 3000);
+        equal(pickResult.detail, 'picked by nano', '选中的外部编辑器结果写回字段');
+
+        var pairPickEsc = makeTuiPair();
+        var pickEscCalls = [];
+        var pendingPickEsc = lib.runFormTui('pick editor cancel', multiFields, { detail: 'keep' }, pairPickEsc.input, pairPickEsc.output, {
+            list: function () { return [{ name: 'vim', path: 'C:/fake/vim' }, { name: 'nano', path: 'C:/fake/nano' }]; },
+            edit: function (editor) { pickEscCalls.push(editor.name); return { ok: true, text: 'unused' }; }
+        });
+        await delay(40);
+        pairPickEsc.input.write('\x05');
+        await delay(40);
+        pairPickEsc.input.write('\x1b');
+        // Lone Esc is buffered until the keypress parser's escape timeout; wait for it to be emitted as an escape key.
+        await delay(650);
+        equal(pickEscCalls.length, 0, '选择器按 Esc 不调用编辑器');
+        ok(pairPickEsc.input.isRaw === true, '选择器按 Esc 只关闭选择器，仍停留在表单');
+        pairPickEsc.input.write('\r');
+        var pickEscResult = await withTimeout(pendingPickEsc, 3000);
+        equal(pickEscResult.detail, 'keep', '关闭选择器后表单仍可正常提交');
+
+        // 27d. TUI 输入行横向滚动：长文本不折行，视口跟随光标
+        function lastTuiFrame(text) {
+            var frames = text.split(ESC + '[2J' + ESC + '[H');
+            return frames[frames.length - 1].replace(new RegExp(ESC + '\\[[0-9;?]*[A-Za-z]', 'g'), '');
+        }
+        function tuiLinesFit(text, columns) {
+            return lastTuiFrame(text).split('\n').every(function (line) { return lib.displayWidth(line) <= columns; });
+        }
+        equal(lib.displayWidth('ab中文'), 6, 'displayWidth 按终端列宽计算中文为 2 列');
+        equal(lib.truncateDisplay('abcdefgh', 5), 'abcd…', 'truncateDisplay 超宽时截断并加省略号');
+        equal(lib.windowAroundCursor('0123456789', 10, 5).start, 6, 'windowAroundCursor 光标在末尾时保留尾部窗口');
+
+        var longDetail = 'START-' + 'x'.repeat(300) + '-END';
+        var pairScroll = makeTuiPair();
+        var pendingScroll = lib.runFormTui('horizontal scroll', multiFields, { detail: longDetail }, pairScroll.input, pairScroll.output, { detect: function () { return null; } });
+        await delay(40);
+        var frameTail = lastTuiFrame(pairScroll.text);
+        ok(frameTail.indexOf('-END') >= 0 && frameTail.indexOf('START-') < 0, 'TUI 长字段初始光标在末尾，只显示尾部窗口', frameTail.slice(0, 200));
+        ok(tuiLinesFit(pairScroll.text, 120), 'TUI 长字段单行不超出终端宽度、不折行', frameTail.slice(0, 200));
+        ok(frameTail.indexOf('‹') >= 0, 'TUI 长字段左侧被截断时显示滚动指示', frameTail.slice(0, 200));
+        pairScroll.input.write('\x01');
+        await delay(40);
+        var frameHome = lastTuiFrame(pairScroll.text);
+        ok(frameHome.indexOf('START-') >= 0 && frameHome.indexOf('-END') < 0, 'TUI 长字段 Home 后视口滚到开头', frameHome.slice(0, 200));
+        ok(frameHome.indexOf('›') >= 0, 'TUI 长字段右侧被截断时显示滚动指示', frameHome.slice(0, 200));
+        pairScroll.input.write('NEW-');
+        await delay(40);
+        var frameAfterInput = lastTuiFrame(pairScroll.text);
+        ok(frameAfterInput.indexOf('NEW-') >= 0 && frameAfterInput.indexOf('START-') >= 0 && frameAfterInput.indexOf('-END') < 0, 'TUI 长字段在开头输入后视口仍跟随光标', frameAfterInput.slice(0, 200));
+        pairScroll.input.write('\x1b[F');
+        await delay(40);
+        var frameEnd = lastTuiFrame(pairScroll.text);
+        ok(frameEnd.indexOf('-END') >= 0 && frameEnd.indexOf('NEW-START-') < 0, 'TUI 长字段 End 后视口滚到末尾', frameEnd.slice(0, 200));
+        pairScroll.input.write('\r');
+        var scrollResult = await withTimeout(pendingScroll, 3000);
+        equal(scrollResult.detail, 'NEW-' + longDetail, 'TUI 横向滚动不改变完整字段值');
+
+        var cjkDetail = '开头' + '中'.repeat(120) + '结尾';
+        var pairCjk = makeTuiPair();
+        var pendingCjk = lib.runFormTui('horizontal cjk', multiFields, { detail: cjkDetail }, pairCjk.input, pairCjk.output, { detect: function () { return null; } });
+        await delay(40);
+        ok(lastTuiFrame(pairCjk.text).indexOf('结尾') >= 0 && lastTuiFrame(pairCjk.text).indexOf('开头') < 0, '中文长字段初始只显示尾部窗口', lastTuiFrame(pairCjk.text).slice(0, 200));
+        ok(tuiLinesFit(pairCjk.text, 120), '中文长字段按双列宽度截取不折行', lastTuiFrame(pairCjk.text).slice(0, 200));
+        pairCjk.input.write('\x01');
+        await delay(40);
+        ok(lastTuiFrame(pairCjk.text).indexOf('开头') >= 0 && lastTuiFrame(pairCjk.text).indexOf('结尾') < 0, '中文长字段 Home 后视口滚到开头', lastTuiFrame(pairCjk.text).slice(0, 200));
+        pairCjk.input.write('\x03');
+        equal(await withTimeout(pendingCjk, 3000), null, '横向滚动 TUI 仍可 Ctrl+C 取消');
+
+        var tuiMod = require('../dist/lib/init-tui.js');
+        var initScrollPair = makeTuiPair();
+        var initExtras = { resources: [{ key: 'notes', path: 'docs/' + 'segment-'.repeat(30) + 'notes.txt', mime: 'text/plain' }] };
+        var initScrollDefaults = { packageName: 'demo-pkg', toolpkgId: 'com.demo.x', displayName: 'Demo', author: '', license: '', description: '', version: '1.0.0', apiVersion: '1.0.0', logo: '', manifestExtras: initExtras };
+        var pendingInitScroll = tuiMod.runInitTui(initScrollDefaults, initScrollPair.input, initScrollPair.output);
+        await delay(40);
+        initScrollPair.input.write('\t'.repeat(9));
+        await delay(50);
+        var initTail = lastTuiFrame(initScrollPair.text);
+        ok(initTail.indexOf('notes.txt') >= 0 && initTail.indexOf('"resources"') < 0, 'init TUI 的长 manifestExtras 默认只显示尾部窗口', initTail.slice(0, 200));
+        var initInputLine = initTail.split('\n').filter(function (line) { return line.indexOf('Extra manifest fields') >= 0; })[0] || '';
+        ok(lib.displayWidth(initInputLine) <= 120, 'init TUI 长字段行不超出终端宽度', initInputLine);
+        initScrollPair.input.write('\x01');
+        await delay(40);
+        ok(lastTuiFrame(initScrollPair.text).indexOf('"resources"') >= 0, 'init TUI Home 后视口滚到开头', lastTuiFrame(initScrollPair.text).slice(0, 200));
+        initScrollPair.input.write('\x1b');
+        equal(await withTimeout(pendingInitScroll, 3000), null, 'init TUI 横向滚动后 Esc 仍可取消');
 
         var mpIn = new PassThrough();
         var mpOut = new PassThrough();
@@ -1026,6 +1138,37 @@ module.exports = async function (ctx) {
         equal(state6.draft.changelog, undefined, 'editpackage 草稿不写 publish 专属字段');
         equal(state6.lastPublished.title, 'Edited Online', 'editpackage --local 不覆盖上次发行版');
         lib.saveCredentials(makeCredentials(3600));
+        // 33b. publish.md / description.md 作为市场介绍，优先级高于 manifest 与本地草稿，低于命令行 overrides
+        var introProj = path.join(TMP, 'intro-project');
+        fs.mkdirSync(path.join(introProj, 'opmbuild'), { recursive: true });
+        var introManifest = { schema_version: 1, api_version: '2.0.1', toolpkg_id: 'com.example.intro', version: '1.0.0', author: ['alice'], main: 'main.js', display_name: 'Intro Package', description: 'Manifest description' };
+        fs.writeFileSync(path.join(introProj, 'manifest.json'), JSON.stringify(introManifest, null, 2));
+        fs.writeFileSync(lib.artifactPath(introProj, introManifest), 'placeholder');
+        fs.writeFileSync(path.join(introProj, 'description.md'), '  Description from description.md\nsecond line  \n');
+        fs.writeFileSync(path.join(introProj, 'publish.md'), '# Publish intro\n\nFull market detail from publish.md.\n');
+        var introFiles = lib.readMarketIntroFiles(introProj);
+        equal(introFiles.description, 'Description from description.md\nsecond line', 'readMarketIntroFiles 读取 description.md 并 trim');
+        equal(introFiles.detail, '# Publish intro\n\nFull market detail from publish.md.', 'readMarketIntroFiles 读取 publish.md 并 trim');
+        var intro1 = await lib.publishProject({ projectDir: introProj, local: true, interactive: false });
+        ok(intro1.ok && intro1.savedDraft === true, 'publish --local 在有介绍文件时可保存草稿');
+        equal(intro1.fields.description, introFiles.description, 'publish 优先使用 description.md 作为简介');
+        equal(intro1.fields.detail, introFiles.detail, 'publish 优先使用 publish.md 作为详细介绍');
+        var introState = lib.readLocalState(introProj);
+        introState.draft.description = 'stale draft description';
+        introState.draft.detail = 'stale draft detail';
+        lib.writeLocalState(introProj, introState);
+        var intro2 = await lib.publishProject({ projectDir: introProj, local: true, interactive: false });
+        equal(intro2.fields.description, introFiles.description, 'publish.md/description.md 覆盖 .opm 草稿中的旧简介');
+        equal(intro2.fields.detail, introFiles.detail, 'publish.md/description.md 覆盖 .opm 草稿中的旧详情');
+        var intro3 = await lib.publishProject({ projectDir: introProj, local: true, interactive: false, overrides: { description: 'CLI description', detail: 'CLI detail' } });
+        equal(intro3.fields.description, 'CLI description', 'publish 命令行 overrides 仍高于介绍文件');
+        equal(intro3.fields.detail, 'CLI detail', 'publish 命令行 overrides detail 仍高于介绍文件');
+        var introEdit = await lib.editPackage({ projectDir: introProj, local: true, interactive: false });
+        ok(introEdit.ok && introEdit.savedDraft === true, 'editpackage --local 在有介绍文件时可保存草稿');
+        equal(introEdit.fields.description, introFiles.description, 'editpackage 优先使用 description.md 作为简介');
+        equal(introEdit.fields.detail, introFiles.detail, 'editpackage 优先使用 publish.md 作为详细介绍');
+        fs.rmSync(introProj, { recursive: true, force: true });
+
         // 34. unpublish：缺少 --yes 拒绝；--yes 下架并记录 withdrawn；之后 edit 找不到
         var deletesBefore = mock.deletes.length;
         var unpubRefused = '';
@@ -1064,7 +1207,12 @@ module.exports = async function (ctx) {
         equal(genPkg1.name, '@devauthor/com.example.hello', '生成 package.json 的 name');
         equal(genPkg1.version, '1.0.0', '生成 package.json 的 version');
         equal(genPkg1.private, true, '生成 package.json 为 private');
-        equal(genPkg1.main, 'main.js', '生成 package.json 的 main 取 manifest.main');
+        equal(genPkg1.main, 'index.js', '生成 package.json 的 main 指向生成的 index.js');
+        equal(genPkg1.operit.manifestMain, 'main.js', 'package.json.operit.manifestMain 记录 manifest.main');
+        var generatedIndex1 = fs.readFileSync(path.join(inst1.path, 'index.js'), 'utf8');
+        ok(generatedIndex1.indexOf("require('./manifest.json')") >= 0 && generatedIndex1.indexOf('manifest.main') >= 0, 'install 生成从 manifest.json 读取 main 的 index.js', generatedIndex1);
+        var installRequire = createRequire(path.join(installProj, 'package.json'));
+        equal(installRequire('@devauthor/com.example.hello').version, '1.0.0', '外部可裸名引用已安装包并拿到 manifest.main 的导出');
         equal(genPkg1.operit.toolpkgId, 'com.example.hello', 'package.json.operit.toolpkgId');
         equal(genPkg1.operit.apiVersion, '1.0.0', 'package.json.operit.apiVersion');
         equal(genPkg1.operit.marketEntryId, 'hello', 'package.json.operit.marketEntryId');
@@ -1101,7 +1249,12 @@ module.exports = async function (ctx) {
         var genPkg2 = JSON.parse(fs.readFileSync(path.join(inst3.path, 'package.json'), 'utf8'));
         equal(genPkg2.name, '@devauthor/com.example.hello', '归档自带 package.json 不会覆盖生成的 name');
         equal(genPkg2.version, '1.2.0', '生成的 package.json 更新到 1.2.0');
-        equal(genPkg2.main, 'dist/main.js', '生成 package.json 使用新版本 main');
+        equal(genPkg2.main, 'index.js', '生成 package.json 的 main 仍指向 index.js');
+        equal(genPkg2.operit.manifestMain, 'dist/main.js', 'package.json.operit.manifestMain 随新版本 manifest.main 更新');
+        Object.keys(installRequire.cache).forEach(function (key) {
+            if (key.indexOf(inst3.path) === 0) delete installRequire.cache[key];
+        });
+        equal(installRequire('@devauthor/com.example.hello').version, '1.2.0', '更新后裸名引用跟随新 manifest.main');
         equal(genPkg2.operit.apiVersion, '1.2.0', 'package.json.operit.apiVersion 更新');
         equal(genPkg2.operit.marketVersionId, 'hello-v-1.2', 'package.json.operit.marketVersionId 更新');
         equal(Object.keys(lib.readOperitPackageFile(installProj).packages).length, 1, '更新不产生重复包记录');

@@ -64,10 +64,12 @@ export { localizedText, manifestAuthor, manifestApiVersion, readProjectManifest,
 export type { ProjectManifest } from './lib/project';
 export { promptForm, runFormTui, encodeInlineText, decodeInlineText } from './lib/form';
 export type { FormField, FormEditorHooks, InlineDecodeResult } from './lib/form';
-export { EDITOR_CANDIDATES, detectExternalEditor, editTextInExternalEditor } from './lib/editor';
+export { displayWidth, truncateDisplay, windowAroundCursor } from './lib/tui-line';
+export type { HorizontalWindow } from './lib/tui-line';
+export { EDITOR_CANDIDATES, detectExternalEditor, detectExternalEditors, editTextInExternalEditor } from './lib/editor';
 export type { EditorName, ExternalEditor, DetectEditorOptions, EditorResult } from './lib/editor';
-export { localStatePath, readLocalState, writeLocalState, validatePackageFields, publishProject, editPackage, unpublishProject } from './lib/publish';
-export type { PackageFields, MetadataFields, PackageDraft, PublishedSnapshot, LocalPackageState, PublishOptions, PublishOutcome, EditOptions, EditOutcome, UnpublishOptions, UnpublishOutcome } from './lib/publish';
+export { localStatePath, readLocalState, writeLocalState, readMarketIntroFiles, validatePackageFields, publishProject, editPackage, unpublishProject } from './lib/publish';
+export type { PackageFields, MetadataFields, PackageDraft, PublishedSnapshot, LocalPackageState, MarketIntroFiles, PublishOptions, PublishOutcome, EditOptions, EditOutcome, UnpublishOptions, UnpublishOutcome } from './lib/publish';
 export { OPERIT_PACKAGE_FILE, operitPackageFilePath, readOperitPackageFile, writeOperitPackageFile, parseInstallSpec, installMarketPackage, installAllMarketPackages, uninstallMarketPackage } from './lib/install';
 export type { InstallSpec } from './lib/install';
 export type { OperitPackageEntry, OperitPackageFile, InstallOptions, InstallResult, UninstallResult } from './lib/install';

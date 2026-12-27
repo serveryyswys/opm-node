@@ -1,7 +1,8 @@
 /**
  * 外部编辑器：TUI 长文本字段按 Ctrl+E 时，把内容写入临时文件并交给本机编辑器。
  *
- * 查找顺序固定为 vim → nano → notepad，全部不存在时由 TUI 回退到内联编辑。
+ * 按 vim → nano → notepad 的顺序探测 PATH 中所有可用的编辑器。
+ * 只有一个时直接打开；有多个时由 TUI 弹出选择器让用户决定。
  * 这里不读 VISUAL/EDITOR，避免测试或用户环境中的编辑器覆盖约定好的探测顺序。
  */
 import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -35,8 +36,8 @@ function isExecutableFile(file: string, platform: NodeJS.Platform): boolean {
     }
 }
 
-/** 在 PATH 中按 vim → nano → notepad 的顺序查找第一个可执行文件。 */
-export function detectExternalEditor(options: DetectEditorOptions = {}): ExternalEditor | null {
+/** 在 PATH 中按 vim → nano → notepad 的顺序列出所有可用的编辑器（每个名字取第一个命中）。 */
+export function detectExternalEditors(options: DetectEditorOptions = {}): ExternalEditor[] {
     const platform = options.platform === undefined ? process.platform : options.platform;
     const pathEnv = options.pathEnv === undefined ? (process.env.PATH || '') : options.pathEnv;
     const rawDirs = pathEnv.split(platform === 'win32' ? ';' : ':').filter(part => part !== '');
@@ -45,15 +46,24 @@ export function detectExternalEditor(options: DetectEditorOptions = {}): Externa
         ? (options.pathExt === undefined ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD') : options.pathExt)
         : '';
     const exts = platform === 'win32' ? rawExts.split(';').filter(ext => ext !== '') : [''];
+    const found: ExternalEditor[] = [];
     for (const name of EDITOR_CANDIDATES) {
+        let editor: ExternalEditor | null = null;
         for (const dir of dirs) {
             for (const ext of exts) {
                 const candidate = join(dir, name + ext);
-                if (isExecutableFile(candidate, platform)) return { name: name, path: candidate };
+                if (isExecutableFile(candidate, platform)) { editor = { name: name, path: candidate }; break; }
             }
+            if (editor !== null) break;
         }
+        if (editor !== null) found.push(editor);
     }
-    return null;
+    return found;
+}
+
+/** 兼容旧调用：返回优先级最高的那个可用编辑器。 */
+export function detectExternalEditor(options: DetectEditorOptions = {}): ExternalEditor | null {
+    return detectExternalEditors(options)[0] || null;
 }
 
 function quoteCmdArg(value: string): string {

@@ -61,6 +61,19 @@ export function writeLocalState(projectDir: string, state: LocalPackageState): v
     writeFileSync(localStatePath(projectDir), JSON.stringify(state, null, 2) + '\n', 'utf8');
 }
 
+/** 项目根的市场介绍文件：description.md 是简介，publish.md 是详细介绍。 */
+export interface MarketIntroFiles { description?: string; detail?: string }
+
+export function readMarketIntroFiles(projectDir: string): MarketIntroFiles {
+    const root = resolve(projectDir);
+    const files: MarketIntroFiles = {};
+    const descriptionFile = join(root, 'description.md');
+    if (existsSync(descriptionFile)) files.description = readFileSync(descriptionFile, 'utf8').trim();
+    const publishFile = join(root, 'publish.md');
+    if (existsSync(publishFile)) files.detail = readFileSync(publishFile, 'utf8').trim();
+    return files;
+}
+
 function fieldsFromManifest(manifest: ProjectManifest, categories: MarketManifestCategory[]): PackageFields {
     const apiVersion = manifestApiVersion(manifest);
     const title = localizedText(manifest.display_name, manifest.toolpkg_id);
@@ -197,6 +210,7 @@ export async function publishProject(options: PublishOptions): Promise<PublishOu
         defaults = mergeDefined(defaults, state.draft);
         say(t('publish.draft', { path: localStatePath(projectDir), fields: JSON.stringify(state.draft) }));
     }
+    defaults = mergeDefined(defaults, readMarketIntroFiles(projectDir));
     defaults = mergeDefined(defaults, options.overrides);
     say(t('publish.package', { id: manifest.toolpkg_id, version: version, apiVersion: apiVersion, artifact: artifact }));
     const filled = await fillForm('publish', defaults, categories, options);
@@ -278,6 +292,7 @@ export async function editPackage(options: EditOptions): Promise<EditOutcome> {
         say(t('publish.draft', { path: localStatePath(projectDir), fields: JSON.stringify(state.draft) }));
     }
     if (state.lastPublished !== undefined) say(t('publish.previous', { version: state.lastPublished.version, entryId: state.lastPublished.entryId, title: state.lastPublished.title, categoryId: state.lastPublished.categoryId }));
+    defaults = mergeDefined(defaults, readMarketIntroFiles(projectDir));
     defaults = mergeDefined(defaults, options.overrides);
     const filled = await fillForm('edit', defaults, categories, options);
     if (filled === null) return { ok: false, cancelled: true };
