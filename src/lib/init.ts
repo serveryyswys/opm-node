@@ -433,10 +433,8 @@ function buildTemplatePackageJson(templateText: string, values: InitValues, proj
     else pkg.license = values.license;
     const scripts = pkg.scripts !== null && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
         ? pkg.scripts as Record<string, unknown> : {} as Record<string, unknown>;
-    // opm 默认用目录名做产物名；npm 包名和目录名不同时用 --out 对齐 README 里的产物路径。
-    scripts.build = values.packageName === basename(projectDir)
-        ? 'opm build'
-        : 'opm build --out ' + values.packageName;
+    // 产物名由 manifest 的 toolpkg_id 和 version 决定，与 npm 包名和目录名无关。
+    scripts.build = 'opm build';
     pkg.scripts = scripts;
     return JSON.stringify(pkg, null, 2) + '\n';
 }
@@ -475,7 +473,8 @@ function renderTemplate(values: InitValues, projectDir: string, logoKey: string 
         const screenReference = sdk.directory === 'v100+' ? '"dist/ui/hello.ui.js"' : 'helloScreenModule.default';
         content = applyTypeSdkTokens(content, values.apiVersion, sdk.directory, screenReference);
         if (rel === 'src/main.ts' && copyrightHeader !== '') content = copyrightHeader + content;
-        rendered.push({ rel: rel, content: content });
+        // npm pack 会丢弃名为 .gitignore 的文件，模板里存为 gitignore.template，生成工程时还原文件名。
+        rendered.push({ rel: rel === 'gitignore.template' ? '.gitignore' : rel, content: content });
     }
     const sdkRoot = join(typeSdkRoot(), sdk.directory);
     if (!existsSync(sdkRoot)) {

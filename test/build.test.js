@@ -364,7 +364,7 @@ async function run() {
     var cli17 = childProcess.spawnSync(process.execPath, [cliPath, 'build', d17, '--tsc', customTsc, '--no-install'], { encoding: 'utf8' });
     ok(cli17.status === 0, 'CLI --tsc 带空格的路径能构建', (cli17.stderr || cli17.stdout || '').slice(-300));
     if (cli17.status === 0) {
-        var out17 = path.join(d17, 'opmbuild', 'tsc-explicit.toolpkg');
+        var out17 = path.join(d17, 'opmbuild', 'top.real.tse.1.0.0.toolpkg');
         ok(fs.existsSync(out17), 'CLI --tsc 输出默认产物');
         if (fs.existsSync(out17)) {
             ok(archive(out17).map['dist/main.js'].toString().indexOf('explicit-tsc') >= 0, 'CLI --tsc 用的是显式指定的编译器');
@@ -392,7 +392,7 @@ async function run() {
         var ip = JSON.parse(fs.readFileSync(path.join(initA, 'package.json'), 'utf8'));
         equal(ip.name, 'demo-plugin', 'init 替换 package name');
         equal(ip.author, 'Alice Example', 'init 同步 package.json author');
-        equal(ip.scripts.build, 'opm build --out demo-plugin', '包名与目录名不同时 build 脚本带 --out');
+        equal(ip.scripts.build, 'opm build', 'build 脚本不再需要 --out（产物按 toolpkg_id.version 命名）');
         ok(ip.devDependencies && ip.devDependencies['@serveryyswys/opm'] !== undefined, '模板 devDependencies 包含 opm');
         ok(ip.devDependencies && ip.devDependencies.typescript !== undefined, '模板 devDependencies 包含 typescript');
         var mainText = fs.readFileSync(path.join(initA, 'src/main.ts'), 'utf8');
@@ -416,6 +416,10 @@ async function run() {
         ok(mainText.indexOf('screen: "dist/ui/hello.ui.js"') >= 0, '1.x 工程的 screen 是归档内路径字符串');
         ok(mainText.indexOf('import "./ui/hello.ui.js";') >= 0, '1.x 工程保留页面副作用 import');
         ok(mainText.indexOf('{{SCREEN_REF}}') < 0, 'init 替换 screen 占位符');
+        ok(initRes.created.indexOf('.gitignore') >= 0, 'init 创建 .gitignore');
+        var gitignoreA = fs.readFileSync(path.join(initA, '.gitignore'), 'utf8');
+        ok(gitignoreA.indexOf('.opm/') >= 0 && gitignoreA.indexOf('node_modules/') >= 0, '.gitignore 忽略 .opm 与 node_modules');
+        ok(!fs.existsSync(path.join(initA, 'gitignore.template')), '模板文件名不落到生成工程');
     }
 
     var initB = path.join(TMP, 'init-no-author');
@@ -453,7 +457,7 @@ async function run() {
     if (resC2.ok) {
         var pc2 = JSON.parse(fs.readFileSync(path.join(initC, 'package.json'), 'utf8'));
         equal(pc2.name, 'new-name', '--overwrite 替换 package name');
-        equal(pc2.scripts.build, 'opm build --out new-name', '--overwrite 替换 build 脚本');
+        equal(pc2.scripts.build, 'opm build', '--overwrite 写 build 脚本');
         ok(resC2.updated.indexOf('package.json') >= 0, '--overwrite 把 package.json 记为 updated');
     }
 
@@ -485,7 +489,7 @@ async function run() {
         equal(flagManifest.toolpkg_id, 'com.demo.cli', 'CLI --id 生效');
         equal(flagManifest.author[0], 'Alice', 'CLI --author 生效');
         var flagPkg = JSON.parse(fs.readFileSync(path.join(cliInit2, 'package.json'), 'utf8'));
-        equal(flagPkg.scripts.build, 'opm build --out demo-cli', 'CLI init 根据包名写 build 脚本');
+        equal(flagPkg.scripts.build, 'opm build', 'CLI init 写 build 脚本');
     }
 
     var cliTuiDir = path.join(TMP, 'init-cli-tui');
@@ -780,6 +784,8 @@ async function run() {
         equal(JSON.stringify(aliasManifest.author), JSON.stringify(['Alice']), 'manifest.author 仍是数组');
         ok(aliasManifest.license === undefined, 'manifest 不写 license');
     }
+
+    await require('./features.test.js')({ lib, TMP, ok, equal, makeTuiPair, withTimeout, cliPath, childProcess, fs, path, http });
 
     console.log('');
     if (failures.length > 0) {

@@ -26,6 +26,11 @@ import type { InitValues } from './lib/init';
 import { promptInitValues } from './lib/init-prompt';
 import { runInitTui } from './lib/init-tui';
 import { style, errorLabel, warnLabel, noteLabel, indent } from './lib/ui';
+import { t, setLocaleSetting, resolveLocale, localeSetting, normalizeLocaleSetting } from './lib/locale';
+import { loginOperitDeveloper } from './lib/auth';
+import { publishProject, editPackage, unpublishProject } from './lib/publish';
+import type { PackageFields } from './lib/publish';
+import { installMarketPackage, installAllMarketPackages, uninstallMarketPackage } from './lib/install';
 
 const NAME = '@serveryyswys/opm';
 const NODE_OPERIT = '@serveryyswys/node.operit';
@@ -70,13 +75,52 @@ function usage(): string {
         cmd('opm build [dir] [--out <name>] [--out-dir <dir>] [--tsc <path>] [--skip-compile] [--no-install]'),
         '      Collect reachable modules, rewrite bare specifiers, reject unsupported',
         '      dependencies, collect manifest resources, then write',
-        '      <dir>/opmbuild/<name>.toolpkg. --tsc runs that TypeScript compiler',
-        '      entry instead of resolving typescript from the project.',
+        '      <dir>/opmbuild/<toolpkg_id>.<version>.toolpkg. --out overrides that name.',
+        '      --tsc runs that TypeScript compiler entry instead of resolving',
+        '      typescript from the project.',
         '',
         cmd('opm verify [dir] [--tsc <path>] [--skip-compile] [--no-install]'),
         '      Dry run of build: manifest fields, entries, dependencies, bare specifier',
         '      targets, assets and a static load simulation. Writes nothing, so it can',
         '      gate CI.',
+        '',
+        cmd('opm locale [set <code>]'),
+        '      Show or set the CLI language (en, zh-CN, or auto / FollowSystem to',
+        '      follow the system language).',
+        '',
+        cmd('opm login'),
+        '      Sign in to an Operit developer account through the GitHub OAuth broker.',
+        '      Tokens are stored encrypted for the current OS user.',
+        '',
+        cmd('opm publish [dir] [--local] [--tui] [--title <text>] [--description <text>]'),
+        '             [--detail <text>] [--category <id>] [--allow-public-updates <true|false>]',
+        '             [--changelog <text>] [--min-app-ver <semver>] [--max-app-ver <semver>]',
+        '             [--entry-id <id>] [--no-input]',
+        '      Upload opmbuild/<toolpkg_id>.<version>.toolpkg to GitHub OperitForge and',
+        '      publish or update its Operit market entry. Interactive prompts fill the',
+        '      market fields; --tui opens a full-screen form. --local saves the edited',
+        '      fields to .opm/state.json without uploading or signing in.',
+        '',
+        cmd('opm editpackage [dir] [--local] [--tui] [--title <text>] [--description <text>]'),
+        '             [--detail <text>] [--category <id>] [--allow-public-updates <true|false>]',
+        '             [--entry-id <id>] [--no-input]',
+        '      Edit the title, description, detail, category and public-update policy',
+        '      of an already published package. Version, toolpkg id, api_version and',
+        '      artifacts are not editable here; publish a new version instead.',
+        '',
+        cmd('opm unpublish [dir] [--entry-id <id>] [--yes]'),
+        '      Withdraw the package from the Operit market. Asks for confirmation in a',
+        '      terminal; --yes skips the prompt.',
+        '',
+        cmd('opm install | i [dir] [@author/package] [--host-api-version <semver>]'),
+        '      Download a market package, check that its ToolPkg API version is',
+        '      satisfied by the host version (default: latest supported, or',
+        '      OPERIT_API_VERSION), extract it into node_modules/@author/toolpkg_id',
+        '      and record it in operit-package.json. With no spec, compare and update',
+        '      every recorded package. No login is required.',
+        '',
+        cmd('opm uninstall [dir] @author/package'),
+        '      Remove an installed market package and its operit-package.json entry.',
         '',
         cmd('opm version [dir]'),
         '      Print versions of opm, the project, node.operit and the toolpkg manifest.',
@@ -95,7 +139,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     const flags = new Map<string, string>();
     // 只有这些 flag 吃后面的一个 token；其余（--tui/--no-input/--overwrite 等）是开关，
     // 不能把紧跟的位置参数（例如 `opm init --tui mydir` 的 mydir）当成它们的值。
-    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'license', 'logo', 'manifest-fields']);
+    const valueFlags = new Set(['out', 'out-dir', 'tsc', 'name', 'id', 'display-name', 'description', 'version', 'api-version', 'author', 'license', 'logo', 'manifest-fields', 'title', 'detail', 'category', 'allow-public-updates', 'changelog', 'min-app-ver', 'max-app-ver', 'entry-id', 'host-api-version']);
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg.startsWith('--')) {
@@ -178,6 +222,24 @@ function readTscOption(flags: Map<string, string>, config: Record<string, unknow
         return config.tsc;
     }
     return undefined;
+}
+
+function readPackageOverrides(flags: Map<string, string>): Partial<PackageFields> {
+    const overrides: Partial<PackageFields> = {};
+    const title = flags.get('title'); if (title !== undefined) overrides.title = title;
+    const description = flags.get('description'); if (description !== undefined) overrides.description = description;
+    const detail = flags.get('detail'); if (detail !== undefined) overrides.detail = detail;
+    const category = flags.get('category'); if (category !== undefined) overrides.categoryId = category;
+    const changelog = flags.get('changelog'); if (changelog !== undefined) overrides.changelog = changelog;
+    const minAppVer = flags.get('min-app-ver'); if (minAppVer !== undefined) overrides.minAppVer = minAppVer;
+    const maxAppVer = flags.get('max-app-ver'); if (maxAppVer !== undefined) overrides.maxAppVer = maxAppVer;
+    const allow = flags.get('allow-public-updates');
+    if (allow !== undefined) {
+        if (allow === 'true') overrides.allowPublicUpdates = true;
+        else if (allow === 'false') overrides.allowPublicUpdates = false;
+        else throw new Error('--allow-public-updates expects true or false');
+    }
+    return overrides;
 }
 
 /** 动词标签：先补齐宽度再上色，避免转义序列参与对齐 */
@@ -339,6 +401,105 @@ async function main(argv: string[]): Promise<number> {
             }
         }
         return 0;
+    }
+
+    if (command === 'locale') {
+        const action = positional[0] === undefined ? 'get' : positional[0];
+        if (action === 'get') {
+            const setting = localeSetting();
+            console.log(t('locale.current', { setting: setting, locale: resolveLocale(setting) }));
+            return 0;
+        }
+        if (action === 'set' && positional[1] !== undefined) {
+            try {
+                const setting = setLocaleSetting(positional[1]);
+                console.log(t('locale.set', { setting: setting, locale: resolveLocale(setting) }));
+                return 0;
+            } catch (e) {
+                console.error(errorLabel() + ' ' + (e instanceof Error ? e.message : String(e)));
+                return 1;
+            }
+        }
+        console.error(errorLabel() + ' ' + t('locale.usage'));
+        return 1;
+    }
+
+    if (command === 'login') {
+        const credentials = await loginOperitDeveloper();
+        console.log(t('login.success', { login: credentials.github.user.login }));
+        return 0;
+    }
+
+    if (command === 'publish') {
+        const projectDir = resolve(positional[0] === undefined ? process.cwd() : positional[0]);
+        const wantsTui = flags.has('tui');
+        const noInput = flags.has('no-input') || flags.has('yes');
+        const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+        if (wantsTui && noInput) { console.error(errorLabel() + ' --tui cannot be combined with --no-input'); return 1; }
+        if (wantsTui && !interactive) { console.error(errorLabel() + ' --tui requires an interactive terminal'); return 1; }
+        if (flags.has('local') && noInput) { console.error(errorLabel() + ' --local cannot be combined with --no-input'); return 1; }
+        if (flags.has('local') && !wantsTui && !interactive) { console.error(errorLabel() + ' --local requires an interactive terminal or --tui'); return 1; }
+        const outcome = await publishProject({
+            projectDir: projectDir, local: flags.has('local'), interactive: !noInput && interactive, tui: wantsTui,
+            entryId: flags.get('entry-id'), overrides: readPackageOverrides(flags)
+        });
+        return outcome.ok ? 0 : 1;
+    }
+
+    if (command === 'editpackage') {
+        const projectDir = resolve(positional[0] === undefined ? process.cwd() : positional[0]);
+        const wantsTui = flags.has('tui');
+        const noInput = flags.has('no-input') || flags.has('yes');
+        const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+        if (wantsTui && noInput) { console.error(errorLabel() + ' --tui cannot be combined with --no-input'); return 1; }
+        if (wantsTui && !interactive) { console.error(errorLabel() + ' --tui requires an interactive terminal'); return 1; }
+        if (flags.has('local') && noInput) { console.error(errorLabel() + ' --local cannot be combined with --no-input'); return 1; }
+        if (flags.has('local') && !wantsTui && !interactive) { console.error(errorLabel() + ' --local requires an interactive terminal or --tui'); return 1; }
+        const outcome = await editPackage({
+            projectDir: projectDir, local: flags.has('local'), interactive: !noInput && interactive, tui: wantsTui,
+            entryId: flags.get('entry-id'), overrides: readPackageOverrides(flags)
+        });
+        return outcome.ok ? 0 : 1;
+    }
+
+    if (command === 'unpublish') {
+        const projectDir = resolve(positional[0] === undefined ? process.cwd() : positional[0]);
+        const outcome = await unpublishProject({
+            projectDir: projectDir, entryId: flags.get('entry-id'), yes: flags.has('yes'),
+            interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY)
+        });
+        return outcome.ok ? 0 : 1;
+    }
+
+    if (command === 'install' || command === 'i') {
+        let projectArg: string | undefined = undefined;
+        let spec: string | undefined = undefined;
+        for (const item of positional) {
+            if (item.startsWith('@') && spec === undefined) spec = item;
+            else if (projectArg === undefined) projectArg = item;
+        }
+        const projectDir = resolve(projectArg === undefined ? process.cwd() : projectArg);
+        const hostFlag = flags.get('host-api-version');
+        if (hostFlag !== undefined && hostFlag.trim() === '') { console.error(errorLabel() + ' --host-api-version requires a semantic version'); return 1; }
+        const options = { hostApiVersion: hostFlag };
+        if (spec !== undefined) {
+            const result = await installMarketPackage(projectDir, spec, options);
+            return result.status === 'skipped' ? 1 : 0;
+        }
+        const results = await installAllMarketPackages(projectDir, options);
+        return results.some(item => item.status === 'skipped') ? 1 : 0;
+    }
+
+    if (command === 'uninstall') {
+        let projectArg: string | undefined = undefined;
+        let spec: string | undefined = undefined;
+        for (const item of positional) {
+            if (item.startsWith('@') && spec === undefined) spec = item;
+            else if (projectArg === undefined) projectArg = item;
+        }
+        if (spec === undefined) { console.error(errorLabel() + ' uninstall requires a package spec: opm uninstall @author/package'); return 1; }
+        const result = uninstallMarketPackage(resolve(projectArg === undefined ? process.cwd() : projectArg), spec);
+        return result.ok ? 0 : 1;
     }
 
     if (command === 'build') {

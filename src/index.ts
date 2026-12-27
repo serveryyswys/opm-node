@@ -43,3 +43,27 @@ export { findNodeOperitDir, loadContract, NODE_OPERIT_DIR, NODE_OPERIT_PACKAGE, 
 export type { Contract, BuiltinEntry, BuiltinStatus } from './lib/contract';
 export { rewriteModule, resolveRelative } from './lib/rewrite';
 export type { Diagnostic, RewriteEnv, RewriteOutcome } from './lib/rewrite';
+
+export { defaultArtifactName } from './build/packer';
+export { LOCALES, normalizeLocaleSetting, localeSetting, resolveLocale, setLocaleSetting, t } from './lib/locale';
+export type { Locale, LocaleSetting, MessageKey } from './lib/locale';
+export { opmHome, ensureOpmHome, configFile, readConfig, writeConfig } from './lib/store';
+export type { OpmConfig } from './lib/store';
+export { credentialsFile, encryptCredentialsText, decryptCredentialsText, loadCredentials, saveCredentials, clearCredentials } from './lib/secure-store';
+export type { GithubUser, GithubCredentials, MarketSession, AuthCredentials } from './lib/account-types';
+export { loginOperitDeveloper, requireCredentials, githubCredentials, ensureMarketSession, openBrowser } from './lib/auth';
+export type { LoginOptions } from './lib/auth';
+export { parseVersion, compareVersions, isApiVersionCompatible } from './lib/semver';
+export { HttpError, USER_AGENT, httpRequest, responseText, requestJson, sha256Hex, downloadBytes } from './lib/http';
+export { marketBase, staticMarketBase, fnv1a32Hex, normalizeMarketArtifactId, marketEntryLogin, marketEntryRuntimeId, marketEntryVersion, marketAssetForVersion, fetchMarketManifest, listMarketPackages, getMarketEntry, resolveMarketPackage, selectCompatibleVersion, exchangeMarketSession, listMyEntries, getMyEntryDetail, findOwnedEntry, publishMarketEntry, publishMarketVersion, updateMarketEntry, withdrawMarketEntry, downloadMarketAsset } from './lib/market';
+export type { MarketAuthor, MarketAsset, MarketVersion, MarketEntry, MarketManifestCategory, MarketManifest, MarketListResponse, MarketMyEntrySummary, MarketAuthResponse, MarketPublishVersion, MarketPublishAsset, MarketPublishRequest, MarketPublishResponse, MarketNewVersionResponse, MarketEntryPatch } from './lib/market';
+export { githubApiBase, githubUploadBase, ensureForgeRepository, uploadPackageToGitHubForge } from './lib/github';
+export type { UploadedPackage } from './lib/github';
+export { localizedText, manifestAuthor, manifestApiVersion, readProjectManifest, artifactPath } from './lib/project';
+export type { ProjectManifest } from './lib/project';
+export { promptForm, runFormTui } from './lib/form';
+export type { FormField } from './lib/form';
+export { localStatePath, readLocalState, writeLocalState, validatePackageFields, publishProject, editPackage, unpublishProject } from './lib/publish';
+export type { PackageFields, MetadataFields, PackageDraft, PublishedSnapshot, LocalPackageState, PublishOptions, PublishOutcome, EditOptions, EditOutcome, UnpublishOptions, UnpublishOutcome } from './lib/publish';
+export { OPERIT_PACKAGE_FILE, operitPackageFilePath, readOperitPackageFile, writeOperitPackageFile, parseInstallSpec, installMarketPackage, installAllMarketPackages, uninstallMarketPackage } from './lib/install';
+export type { OperitPackageEntry, OperitPackageFile, InstallOptions, InstallResult, UninstallResult } from './lib/install';

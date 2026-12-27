@@ -49,7 +49,7 @@ export interface BuildOptions {
     outDirRel?: string;
     /** 组装临时目录（绝对路径），默认放在项目外系统临时区，构建后删除 */
     stageDir?: string;
-    /** 产物文件名（不含 .toolpkg），默认取项目根目录名 */
+    /** 产物文件名（不含 .toolpkg），默认取 manifest 的 <toolpkg_id>.<version> */
     outName?: string;
     /** 产物落盘目录（绝对路径），默认为项目根的上一级目录 */
     outDir?: string;

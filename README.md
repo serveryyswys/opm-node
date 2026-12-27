@@ -1,6 +1,6 @@
 # @serveryyswys/opm
 
-把 Operit 插件工程打成 `.toolpkg` 的构建器。**脱离 Operit 生态** —— 在普通的 Node 环境、
+把 Operit 插件工程打成 `.toolpkg` 的构建器，也提供 Operit 市场的登录、发布、编辑、下架与安装命令。**脱离 Operit 生态** —— 在普通的 Node 环境、
 普通的编辑器里就能用，不依赖 Operit 运行时，也不依赖 AI 编程环境。
 
 ## 安装
@@ -52,7 +52,7 @@ init 可写的 manifest 字段（`schema_version` 固定为 1，`main` 固定为
 
 | 命令行 | manifest.json | package.json | 说明 |
 | --- | --- | --- | --- |
-| `--name <pkg>` | 不写 | `name` | 同时决定 `scripts.build` 是否带 `--out` |
+| `--name <pkg>` | 不写 | `name` | 包名；不影响产物名（产物名由 manifest 的 `toolpkg_id` 和 `version` 决定） |
 | `--id <toolpkg-id>` | `toolpkg_id` | 不写 | 必填；字母、数字、`_`、`.`、`-` |
 | `--display-name <name>` | `display_name` | 不写 | 写入 `zh` / `en` / `default` |
 | `--author <name>` | `author`（单元素数组） | `author`（字符串） | 留空则两处都不写；设置 license 时必填 |
@@ -94,14 +94,14 @@ CLI 下载的是权威来源的许可证纯文本（不是 JSON），把 `<year>
 // SPDX-License-Identifier: <spdx-id>
 ```
 
-license 非空时 author 必填（`author is required when a license is set`）。下载失败会打印 warning 并继续，但不会写 `LICENSE`；`LICENSE` 已存在且没有 `--overwrite` 时保留原文件。
+license 非空时 author 必填（`author is required when a license is set`）。下载失败会打印 warning 并继续：`package.json.license` 与源码 SPDX 头仍会写入，但不会写 `LICENSE` 正文；`LICENSE` 已存在且没有 `--overwrite` 时保留原文件。
 
 默认值优先取已有 `package.json` / `manifest.json` 的合法值，否则取目录名（toolpkg_id 为 `com.example.<包名>`），
 其余字段取模板的值。
 
 已有文件默认保留，只补缺失的；已有 `package.json` 只补缺失的 scripts 与 devDependencies
 （`@serveryyswys/opm`、`@serveryyswys/node.operit`、`typescript`），以及缺失的 `name`、`version`、`description`、`author`、`private`、`license` 等元数据，已有值保留。`--overwrite` 才用模板覆盖。
-包名与目录名不同时 `scripts.build` 写成 `opm build --out <包名>`，让产物名和包名一致。
+`scripts.build` 固定写 `opm build`；产物名由 manifest 的 `toolpkg_id` 和 `version` 决定，与 npm 包名和目录名无关。
 默认会跑一次 `npm install`；`--no-install` 跳过并在 Next 里提示先 `npm install`。
 
 ### 然后构建
@@ -135,7 +135,7 @@ opm help
 
 ```
 $ opm build
-Packed 26 files (208.3 KB) -> D:\pkg\opmbuild\my.toolpkg
+Packed 26 files (208.3 KB) -> D:\pkg\opmbuild\com.example.my_plugin.0.1.0.toolpkg
 
 $ opm verify
 Checked 26 files, nothing written
@@ -156,7 +156,53 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 能否解析、声明的 tool 是否都有对应实现）。模拟只做静态扫描、不执行脚本，所以动态拼出来的
 `registerToolPkg` 只会得到一条 `warning:`，不会让 verify 失败。
 
-项目目录默认为当前目录。产物默认落在 `<项目目录>/opmbuild/<项目目录名>.toolpkg`。
+项目目录默认为当前目录。产物默认落在 `<项目目录>/opmbuild/<toolpkg_id>.<version>.toolpkg`（例如 `com.example.hello_toolpkg.0.1.0.toolpkg`）；`--out <名字>` / `out_name` 可以覆盖这个文件名（不带 `.toolpkg`）。
+
+## 市场命令
+
+下面的发布与安装命令都在 `opmbuild/<toolpkg_id>.<version>.toolpkg` 找包。
+
+### 语言与登录
+
+```bash
+opm locale                     # 显示当前语言
+opm locale set zh-CN           # en / zh-CN / auto；auto（或 FollowSystem 等别名）跟随系统语言
+opm login                      # 通过浏览器完成 Operit 开发者 GitHub 登录
+```
+
+配置在 `$OPM_HOME/config.json`（`OPM_HOME` 未设置时为 `~/.opm`）。`opm login` 走 Operit 的 GitHub OAuth broker，登录后再换取市场开发者会话。GitHub token 与市场会话一起用 AES-256-GCM 加密写入 `$OPM_HOME/credentials.enc.json`（权限 0600），明文不落盘；主密钥由系统保管：Windows DPAPI（当前用户）、macOS Keychain、Linux `secret-tool`（没有 `secret-tool` 时写 0600 的 `master.key`）。`OPM_MASTER_KEY` 只用于测试或受控 CI。
+
+### 发布与编辑
+
+```bash
+opm publish [目录]             # 交互式填写并发布/更新
+opm publish --tui              # 全屏 TUI 表单
+opm publish --local            # 只把修改暂存到 .opm/state.json（不上传、不需要登录）
+opm editpackage [目录]         # 修改已发布条目的信息
+opm editpackage --local
+opm unpublish [目录] --yes     # 下架；不加 --yes 时在终端确认
+```
+
+- `publish` 读取 manifest 的 `version`，在 `opmbuild/<toolpkg_id>.<version>.toolpkg` 找构建产物；没构建会提示先 `opm build`。交互表单填写 title、description、detail、category、allowPublicUpdates、changelog、minAppVer、maxAppVer；这些字段也能用命令行参数（`--title`、`--description`、`--detail`、`--category`、`--allow-public-updates true|false`、`--changelog`、`--min-app-ver`、`--max-app-ver`）给出。`--no-input` 用默认值/已给参数，适合 CI。
+- 在线发布会把包上传成 GitHub `OperitForge` 仓库的 Release 资产（tag `package-<归一化 id>-v<version>`，资产 `<归一化 id>-v<version>.toolpkg`），再向 Operit 市场登记新条目或提交新版本；同一版本重建会替换 Release 里同名资产并提交一次新版本记录。成功后清掉本地草稿并记录 `lastPublished`。
+- `.opm/state.json` 保存上次发行版（`lastPublished`）和本地草稿（`draft`）。`--local` 只写草稿；下一次 `publish` / `editpackage` 的交互表单或 TUI 会把上次发行版/草稿作为默认值展示，仍需走交互确认。`--local` 不能和 `--no-input` 一起用。
+- `editpackage` 只改 title、description、detail、categoryId、allowPublicUpdates；`version`、`toolpkg_id`、`api_version`、产物等不可在这里改，要发新版本请改 manifest 版本后重新 `opm build && opm publish`。
+- `unpublish` 调市场下架当前包；非交互环境必须显式 `--yes`。
+
+### 安装与卸载
+
+```bash
+opm install [目录] @市场作者/包名     # 可简写 opm i
+opm i [目录]                          # 不带包名：检查 operit-package.json 里所有包并更新
+opm install @市场作者/包名 --host-api-version 1.2.0
+opm uninstall [目录] @作者/toolpkg_id
+```
+
+- `install` 不需要登录。按市场作者名和包名在 Operit 市场解析条目，从该条目的版本里选满足宿主 ToolPkg API 版本的最高版本（`宿主版本 >= 版本要求的 api_version`，按 semver 比较）。宿主版本用 `--host-api-version` 或 `OPERIT_API_VERSION` 指定；都没给时用内置 SDK 支持的最新版本 `2.0.1`。无兼容版本时跳过并说明。
+- 下载后先校验资产的 SHA-256，再解包到 `node_modules/@<作者>/<toolpkg_id>`。作者优先取归档 `manifest.author` 的第一个非空值，没有才用市场作者；`toolpkg_id` 取归档 manifest。包名/作用域只做 npm 合法化（小写，非法字符换成 `-`）。会跳过归档里的 `package.json`，重新生成带 `main`、`version` 和 `operit` 元数据的 `package.json` 供工程依赖使用。
+- 已安装清单写在工程根的 `operit-package.json`（`schemaVersion: 1`、`packages`），不写 `package-lock.json`。`opm i` 每次都会重新向市场比较版本，只有云端更高才重新下载；同一版本或本地更新则显示已是最新。解包后还会用归档里的 `api_version` 再校验一次兼容性。
+- `uninstall` 删除 `node_modules/<安装名>` 和 `operit-package.json` 里的记录。这里的安装名是 `@<manifest 作者>/<toolpkg_id>`，不一定等于市场作者名。
+- 项目的 `.opm/` 目录保存发布状态，模板生成的 `.gitignore` 已包含它；`operit-package.json` 是工程依赖清单，应随工程保留。
 
 ## 它做什么
 
@@ -216,7 +262,7 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 | 键 | 类型 | 说明 |
 | --- | --- | --- |
 | `skip_compile` | boolean | 跳过 tsc，直接用已有的编译产物（仅 TS 模式有意义） |
-| `out_name` | string | 产物文件名（不含 `.toolpkg`），默认取项目根目录名 |
+| `out_name` | string | 产物文件名（不含 `.toolpkg`），默认 `<toolpkg_id>.<version>`；manifest 缺少这两个字段时用项目目录名 |
 | `out_dir` | string | 产物落盘目录（相对项目根或绝对路径）。**默认 `<项目根>/opmbuild`** |
 | `extra_files` | string[] | 额外强制进包的路径。文件直接收；目录**递归**收（跳过 `node_modules` 与点目录，深度上限 10） |
 | `tsc` | string | 显式指定 tsc 入口（相对项目根或绝对路径）；等价于命令行 `--tsc`，但命令行优先 |
@@ -232,7 +278,7 @@ error: refusing to pack: the contract marks some bare specifiers planned/unsuppo
 }
 ```
 
-- **优先级**：命令行参数 > 本清单；都没有时用默认值（例如 `out_name` 取项目目录名）；
+- **优先级**：命令行参数 > 本清单；都没有时用默认值（`out_name` 取 `<toolpkg_id>.<version>`）；
 - 文件不存在就按默认值；`extra_files` 为空就不打额外文件；
 - 不是合法 JSON 会**明确报错**，不会静默忽略。
 

@@ -176,7 +176,7 @@ function main() {
         'package/dist/lib/init.js', 'package/dist/lib/init-prompt.js', 'package/dist/lib/init-tui.js',
         'package/dist/lib/ui.js', 'package/dist/lib/zip.js',
         'package/templates/hello/manifest.json', 'package/templates/hello/package.json',
-        'package/templates/hello/tsconfig.json', 'package/templates/hello/src/main.ts',
+        'package/templates/hello/tsconfig.json', 'package/templates/hello/gitignore.template', 'package/templates/hello/src/main.ts',
         'package/templates/hello/src/ui/hello.ui.ts', 'package/templates/hello/README.md',
         'package/types/v100+/toolpkg.d.ts', 'package/types/v100+/compose-dsl.d.ts',
         'package/types/v200/toolpkg.d.ts', 'package/types/v201/toolpkg.d.ts'

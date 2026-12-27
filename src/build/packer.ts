@@ -9,7 +9,7 @@
  *   packages/*.js
  *   node_modules/<被引用的包>/*.js
  *
- * 产物文件名：<项目根目录名>.toolpkg（放在项目根的同级目录）
+ * 默认产物文件名：<toolpkg_id>.<version>.toolpkg（放在 <项目根>/opmbuild）
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +24,7 @@ export interface PackOptions {
     files: Map<string, ArchiveFile>;
     /** manifest.json 的文本内容（由 build 命令生成/校验） */
     manifestText: string;
-    /** 产物文件名（不含 .toolpkg），默认取项目根目录名 */
+    /** 产物文件名（不含 .toolpkg），默认取 manifest 的 <toolpkg_id>.<version> */
     outName?: string;
     /** 临时组装目录（绝对路径） */
     stageDir: string;
@@ -43,6 +43,22 @@ export interface PackResult {
 
 function baseName(p: string): string {
     return basename(String(p).replace(/\/+$/, ''));
+}
+
+/**
+ * 默认产物名来自发布 manifest：<toolpkg_id>.<version>。
+ * 缺字段时回退到目录名，保持旧的构建入口仍可用。
+ */
+export function defaultArtifactName(manifestText: string, projectDir: string): string {
+    try {
+        const manifest = JSON.parse(manifestText) as { toolpkg_id?: unknown; version?: unknown };
+        if (typeof manifest.toolpkg_id === 'string' && manifest.toolpkg_id.trim() !== '' && typeof manifest.version === 'string' && manifest.version.trim() !== '') {
+            return manifest.toolpkg_id.trim() + '.' + manifest.version.trim();
+        }
+    } catch {
+        // manifest 的 JSON 合法性由 build 前面的阶段检查；这里只负责命名。
+    }
+    return baseName(projectDir);
 }
 
 /**
@@ -74,7 +90,7 @@ export async function packToolpkg(opts: PackOptions): Promise<PackResult> {
     }
 
     // 4. 压成 .toolpkg（zip，不含顶层目录）
-    const name = opts.outName || baseName(opts.projectDir);
+    const name = opts.outName || defaultArtifactName(opts.manifestText, opts.projectDir);
     // 默认落盘目录 <项目根>/opmbuild（与 OPM 一致）。
     // out_dir 语义：相对路径挂到项目根下，绝对路径原样使用。
     const destDir = (opts.outDir && opts.outDir.trim())

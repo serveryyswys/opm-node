@@ -33,7 +33,7 @@ src/ui/hello.ui.ts   compose_dsl 页面源码（export default Screen）
 types/{{TYPE_SDK}}/         与 api_version 对应的内置 ToolPkg TypeScript 类型声明（由 opm init 复制）
 tsconfig.json        tsc 配置：src -> dist，ES2020，CommonJS（node16 解析），strict
 dist/                tsc 输出，构建生成，被 git 忽略
-opmbuild/operit-plugin-example.toolpkg   构建产物，由 npm run build 生成
+opmbuild/<toolpkg_id>.<version>.toolpkg   构建产物，由 npm run build 生成
 package.json         构建脚本与 devDependencies（opm、node.operit、typescript）
 ```
 
@@ -46,7 +46,7 @@ package.json         构建脚本与 devDependencies（opm、node.operit、types
 ```sh
 npm install
 npm run typecheck   # tsc --noEmit
-npm run build       # opm build -> opmbuild/operit-plugin-example.toolpkg
+npm run build       # opm build -> opmbuild/<toolpkg_id>.<version>.toolpkg
 npm run verify      # opm verify，只做检查，不写文件
 ```
 
@@ -58,7 +58,7 @@ npm run verify      # opm verify，只做检查，不写文件
 
 ## 安装与验证
 
-1. 在 Operit 的包管理里导入 `opmbuild/operit-plugin-example.toolpkg` 并启用。
+1. 在 Operit 的包管理里导入 `opmbuild/<toolpkg_id>.<version>.toolpkg` 并启用。
 2. 主侧边栏应出现 "Hello 示例"（surface: main_sidebar_plugins）。
 3. 工具箱里也应出现 "Hello 示例"（surface: toolbox），点开和侧边栏是同一个页面。
 4. 页面里的计数器可点，帧号随之加一；"下一帧" 让帧号加一；"弹出提示" 会调用 `ctx.showToast`。
